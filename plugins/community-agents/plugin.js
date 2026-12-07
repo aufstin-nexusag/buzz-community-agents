@@ -69,29 +69,47 @@ export function apply(ctx) {
     return channels;
   }
 
+  // Buzz takes at most 500 events per relay read, so a read pages back by created_at, up to MAX_PAGES pages.
+  const PAGE = 500;
+  const MAX_PAGES = 8;
+
   function loadCommunity(session) {
     if (!session || typeof session.readRemote !== "function") return;
     const last = loads.get(session);
     if (last && Date.now() - last.at < RELOAD_AFTER_MS) return;
-    loads.set(session, { at: Date.now(), channels: last ? last.channels : [] });
+    const channelsSoFar = last ? last.channels : [];
+    loads.set(session, { at: Date.now(), channels: channelsSoFar, failed: last ? last.failed : false });
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
-    const read = (filters) =>
-      Promise.resolve()
-        .then(() => session.readRemote(filters, { priority: "background", ...(controller ? { signal: controller.signal } : {}) }))
-        .then((events) => (Array.isArray(events) ? events : []));
-    const profiles = read([{ kinds: [0], limit: 2000 }]).then(notifyAll, () => {});
-    const channels = read([{ kinds: [39000, 39002], limit: 2000 }]).then(
-      (events) => {
-        loads.set(session, { at: Date.now(), channels: relayChannels(events) });
-        notifyAll();
-      },
-      () => {
-        // Try again on the next attach.
-        loads.delete(session);
-      },
-    );
-    Promise.all([profiles, channels]).then(() => timer && clearTimeout(timer));
+    const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
+    const readAll = async (filter) => {
+      const events = new Map();
+      let until;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const batch = await session.readRemote([{ ...filter, limit: PAGE, ...(until === undefined ? {} : { until }) }], {
+          priority: "background",
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        const list = Array.isArray(batch) ? batch : [];
+        const before = events.size;
+        for (const event of list) if (event && event.id) events.set(event.id, event);
+        if (list.length < PAGE || events.size === before) break;
+        until = Math.min(...list.map((event) => Number(event.created_at) || 0));
+      }
+      return [...events.values()];
+    };
+    // Reading the profiles puts them in Buzz's own cache; the channel events are kept here.
+    Promise.allSettled([
+      readAll({ kinds: [0] }),
+      readAll({ kinds: [39000, 39002] }),
+    ]).then(([profiles, channels]) => {
+      if (timer) clearTimeout(timer);
+      loads.set(session, {
+        at: Date.now(),
+        channels: channels.status === "fulfilled" ? relayChannels(channels.value) : channelsSoFar,
+        failed: profiles.status === "rejected" || channels.status === "rejected",
+      });
+      notifyAll();
+    });
   }
 
   /** Channels where the viewer can ask the agent, #agents first. Buzz's own list holds the channels the viewer has
@@ -136,7 +154,8 @@ export function apply(ctx) {
     } catch {
       channels = [];
     }
-    const fromRelay = (loads.get(session) || {}).channels || [];
+    const load = loads.get(session) || {};
+    const fromRelay = load.channels || [];
     const agents = [];
     profiles.forEach((profile, pubkey) => {
       if (!profile || !profile.isAgent || !AGENT_KEY.test(pubkey)) return;
@@ -167,7 +186,7 @@ export function apply(ctx) {
       });
     });
     agents.sort((a, b) => a.name.localeCompare(b.name));
-    return { ...base, status: "ready", agents };
+    return { ...base, status: "ready", agents, partial: Boolean(load.failed) };
   }
 
   /** Calls listener when the community, its profiles or its channels change. Returns the unsubscribe. */
@@ -461,6 +480,13 @@ export function apply(ctx) {
         ),
       ),
       note ? h("p", { role: "status", style: styles.muted }, note) : null,
+      roster.partial
+        ? h(
+            "p",
+            { role: "status", style: styles.muted },
+            "Buzz couldn't read the whole community just now, so some agents or channels may be missing. Open this page again in a minute to retry.",
+          )
+        : null,
       roster.status !== "ready"
         ? h("p", { style: styles.muted }, "Buzz is still connecting to this community.")
         : roster.agents.length === 0
