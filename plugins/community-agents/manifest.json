@@ -1,0 +1,6 @@
+{
+  "id": "communityagents.roster",
+  "name": "Agents in this community",
+  "apiVersion": 1,
+  "description": "Lists every agent in the community you have open, whoever runs it, in an Agents card in the Channels sidebar and a page, with a button to ask each one in a channel you share with it."
+}
