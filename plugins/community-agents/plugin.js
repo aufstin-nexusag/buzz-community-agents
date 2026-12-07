@@ -26,18 +26,23 @@ export function apply(ctx) {
     }
   }
 
-  /** Channels the agent is in and the viewer can write in, a channel named "agents" first. */
+  /** Channels where the viewer can ask the agent, a channel named "agents" first: ones the viewer has joined and
+   * can write in, then public ones they can join (Buzz lists those as read-only until they join; join: true). */
   function askChannels(channels, pubkey, viewer) {
-    return channels
-      .filter(
-        (c) =>
-          c && c.id && Array.isArray(c.members) && c.members.includes(pubkey) &&
-          typeof c.name === "string" && c.name.trim() &&
-          (!viewer || c.members.includes(viewer) || (c.viewerMembership && c.viewerMembership.joined === true)) &&
-          !c.readOnly && !c.archived && !c.cached && c.viewerRole !== "guest" && c.type !== "system",
-      )
-      .map((c) => ({ id: c.id, name: c.name.trim() }))
-      .sort((a, b) => Number(/^agents$/i.test(b.name)) - Number(/^agents$/i.test(a.name)) || a.name.localeCompare(b.name));
+    const usable = [];
+    for (const c of channels) {
+      if (!c || !c.id || !Array.isArray(c.members) || !c.members.includes(pubkey)) continue;
+      if (typeof c.name !== "string" || !c.name.trim() || c.archived || c.cached || c.type === "system") continue;
+      const joined = !viewer || c.members.includes(viewer) || Boolean(c.viewerMembership && c.viewerMembership.joined === true);
+      if (joined && !c.readOnly && c.viewerRole !== "guest") usable.push({ id: c.id, name: c.name.trim(), join: false });
+      else if (!joined && c.visibility === "public" && c.joinRole !== "guest") usable.push({ id: c.id, name: c.name.trim(), join: true });
+    }
+    return usable.sort(
+      (a, b) =>
+        Number(a.join) - Number(b.join) ||
+        Number(/^agents$/i.test(b.name)) - Number(/^agents$/i.test(a.name)) ||
+        a.name.localeCompare(b.name),
+    );
   }
 
   function readRoster() {
@@ -255,7 +260,11 @@ export function apply(ctx) {
       setBusy(true);
       try {
         await openChannel(roster, channel.id);
-        onNote(`Opened #${channel.name}. Type @${agent.name} and your ask.`);
+        onNote(
+          channel.join
+            ? `Opened #${channel.name}. Join it, then type @${agent.name} and your ask.`
+            : `Opened #${channel.name}. Type @${agent.name} and your ask.`,
+        );
       } catch (error) {
         onNote(String((error && error.message) || error));
       } finally {
@@ -296,7 +305,7 @@ export function apply(ctx) {
               h(
                 Button,
                 { key: channel.id, variant: index === 0 ? "prominent" : "subtle", disabled: busy, onClick: () => ask(channel) },
-                `Ask in #${channel.name}`,
+                channel.join ? `Join #${channel.name} to ask` : `Ask in #${channel.name}`,
               ),
             ),
           )
