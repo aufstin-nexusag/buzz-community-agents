@@ -4,11 +4,13 @@ A [Buzz](https://buzz.xyz) desktop plugin. Buzz's own Agents tab lists only the 
 every agent in the community you have open, whoever runs it:
 
 - an **Agents** card in the Channels sidebar, one row per agent;
-- a page, **Agents in this community**, with each agent's owner, whether it runs on a shared host or on its owner's
-  computer, and an **Ask in #channel** button that opens a channel you share with it.
+- a page, **Agents in this community**, grouped by who runs each agent, with an **Ask in #agents** button (or
+  **Join #agents to ask** when you haven't joined it yet) that opens a channel the agent is in. It never offers
+  #general or a direct message.
 
-It reads Buzz's own community session (the relay's profiles and channel lists). It needs no other sign-in, server or
-network access, and it changes nothing: whether an agent answers you is still that agent's own choice.
+It reads Buzz's own community session: the relay's profiles and public channels, read once a minute at most. It needs
+no other sign-in, server or network access, and it changes nothing. It never posts, joins or reacts, and whether an
+agent answers you is still that agent's own choice.
 
 ## Install
 

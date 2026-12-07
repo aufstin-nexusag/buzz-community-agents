@@ -2,8 +2,9 @@
 //
 // Buzz's own Agents tab lists only the agents you own. This plugin lists every agent in the community you
 // have open, whoever runs it, in a sidebar card and a page, with a button to ask each one in a channel you
-// share with it. It reads Buzz's own community session (the relay's profiles and channel lists) and needs no
-// other sign-in or server. Whether an agent answers you is still that agent's own choice.
+// share with it. It reads Buzz's own community session (the relay's profiles and channels) and needs no
+// other sign-in or server. It never posts, joins or changes anything. Whether an agent answers you is still
+// that agent's own choice.
 export const inject = ["react", "pages", "navigation", "relay"];
 
 export function apply(ctx) {
@@ -12,9 +13,9 @@ export function apply(ctx) {
   const PLUGIN_ID = (ctx.pluginOwner && ctx.pluginOwner.id) || "communityagents.roster";
   const PAGE_ID = "community-agents";
   const AGENT_KEY = /^[0-9a-f]{64}$/;
-  // An agent whose owner is a shared host account (a Buzz identity named "... Automations") runs around the
-  // clock on that host rather than on a person's computer.
-  const HOST_OWNER = /automations/i;
+  // Asks go in #agents. #general is the whole community's room, and direct messages aren't "a channel to ask in".
+  const NEVER_ASK_IN = /^(general|dm)$/i;
+  const RELOAD_AFTER_MS = 60000;
 
   // ---------- Reading the community ----------
 
@@ -26,21 +27,94 @@ export function apply(ctx) {
     }
   }
 
-  /** Channels where the viewer can ask the agent, a channel named "agents" first: ones the viewer has joined and
-   * can write in, then public ones they can join (Buzz lists those as read-only until they join; join: true). */
-  function askChannels(channels, pubkey, viewer) {
-    const usable = [];
-    for (const c of channels) {
-      if (!c || !c.id || !Array.isArray(c.members) || !c.members.includes(pubkey)) continue;
-      if (typeof c.name !== "string" || !c.name.trim() || c.archived || c.cached || c.type === "system") continue;
-      const joined = !viewer || c.members.includes(viewer) || Boolean(c.viewerMembership && c.viewerMembership.joined === true);
-      if (joined && !c.readOnly && c.viewerRole !== "guest") usable.push({ id: c.id, name: c.name.trim(), join: false });
-      else if (!joined && c.visibility === "public" && c.joinRole !== "guest") usable.push({ id: c.id, name: c.name.trim(), join: true });
+  // Buzz keeps only the profiles and channels this client has come across, so on attach the plugin reads the
+  // community's profiles and channels from the relay once a minute at most. Reading the profiles puts them in
+  // Buzz's own profile cache, which checks who owns each agent; the channel events are kept here.
+  const listeners = new Set();
+  const notifyAll = () => {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener's own problem.
+      }
     }
+  };
+  const loads = new WeakMap(); // session -> { at, channels }
+
+  const tagOf = (event, name) => (Array.isArray(event.tags) ? event.tags.find((t) => Array.isArray(t) && t[0] === name) : undefined);
+
+  /** The relay's channel metadata (kind 39000) and member lists (kind 39002), newest of each, as channels. */
+  function relayChannels(events) {
+    const newest = { 39000: new Map(), 39002: new Map() };
+    for (const event of Array.isArray(events) ? events : []) {
+      const id = event && newest[event.kind] && (tagOf(event, "d") || [])[1];
+      if (!id) continue;
+      const seen = newest[event.kind].get(id);
+      if (!seen || seen.created_at < event.created_at) newest[event.kind].set(id, event);
+    }
+    const channels = [];
+    for (const [id, meta] of newest[39000]) {
+      const roster = newest[39002].get(id);
+      channels.push({
+        id,
+        name: (tagOf(meta, "name") || [])[1] || "",
+        visibility: tagOf(meta, "private") ? "private" : "public",
+        archived: Boolean(tagOf(meta, "archived")),
+        type: (tagOf(meta, "t") || [])[1] || null,
+        joinRole: (tagOf(meta, "join_role") || [])[1] || null,
+        members: roster ? roster.tags.filter((t) => Array.isArray(t) && t[0] === "p" && t[1]).map((t) => t[1]) : [],
+      });
+    }
+    return channels;
+  }
+
+  function loadCommunity(session) {
+    if (!session || typeof session.readRemote !== "function") return;
+    const last = loads.get(session);
+    if (last && Date.now() - last.at < RELOAD_AFTER_MS) return;
+    loads.set(session, { at: Date.now(), channels: last ? last.channels : [] });
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
+    const read = (filters) =>
+      Promise.resolve()
+        .then(() => session.readRemote(filters, { priority: "background", ...(controller ? { signal: controller.signal } : {}) }))
+        .then((events) => (Array.isArray(events) ? events : []));
+    const profiles = read([{ kinds: [0], limit: 2000 }]).then(notifyAll, () => {});
+    const channels = read([{ kinds: [39000, 39002], limit: 2000 }]).then(
+      (events) => {
+        loads.set(session, { at: Date.now(), channels: relayChannels(events) });
+        notifyAll();
+      },
+      () => {
+        // Try again on the next attach.
+        loads.delete(session);
+      },
+    );
+    Promise.all([profiles, channels]).then(() => timer && clearTimeout(timer));
+  }
+
+  /** Channels where the viewer can ask the agent, #agents first. Buzz's own list holds the channels the viewer has
+   * joined; the relay's adds public ones they haven't, offered as join: true. Never #general or a direct message. */
+  function askChannels(listed, fromRelay, pubkey, viewer) {
+    const usable = [];
+    const seen = new Set();
+    const consider = (c, fromList) => {
+      if (!c || !c.id || seen.has(c.id) || !Array.isArray(c.members) || !c.members.includes(pubkey)) return;
+      seen.add(c.id);
+      const name = typeof c.name === "string" ? c.name.trim() : "";
+      if (!name || NEVER_ASK_IN.test(name) || c.archived || c.cached || c.type === "system" || c.type === "dm") return;
+      const joined =
+        !viewer || c.members.includes(viewer) || Boolean(c.viewerMembership && c.viewerMembership.joined === true);
+      if (joined && (fromList ? !c.readOnly && c.viewerRole !== "guest" : true)) usable.push({ id: c.id, name, join: false });
+      else if (!joined && c.visibility === "public" && c.joinRole !== "guest") usable.push({ id: c.id, name, join: true });
+    };
+    for (const c of listed) consider(c, true);
+    for (const c of fromRelay) consider(c, false);
     return usable.sort(
       (a, b) =>
-        Number(a.join) - Number(b.join) ||
         Number(/^agents$/i.test(b.name)) - Number(/^agents$/i.test(a.name)) ||
+        Number(a.join) - Number(b.join) ||
         a.name.localeCompare(b.name),
     );
   }
@@ -62,6 +136,7 @@ export function apply(ctx) {
     } catch {
       channels = [];
     }
+    const fromRelay = (loads.get(session) || {}).channels || [];
     const agents = [];
     profiles.forEach((profile, pubkey) => {
       if (!profile || !profile.isAgent || !AGENT_KEY.test(pubkey)) return;
@@ -87,17 +162,17 @@ export function apply(ctx) {
         picture: typeof profile.picture === "string" ? profile.picture : "",
         about: typeof profile.about === "string" ? profile.about.trim() : "",
         ownerName: ownerKey && ownerKey === base.viewer ? "You" : ownerName,
-        hosted: HOST_OWNER.test(ownerName),
         presence: ["online", "away", "offline"].includes(presence) ? presence : undefined,
-        askIn: askChannels(channels, pubkey, base.viewer),
+        askIn: askChannels(channels, fromRelay, pubkey, base.viewer),
       });
     });
-    agents.sort((a, b) => Number(b.hosted) - Number(a.hosted) || a.name.localeCompare(b.name));
+    agents.sort((a, b) => a.name.localeCompare(b.name));
     return { ...base, status: "ready", agents };
   }
 
   /** Calls listener when the community, its profiles or its channels change. Returns the unsubscribe. */
   function subscribeRoster(listener) {
+    listeners.add(listener);
     let sessionOffs = [];
     const detach = () => {
       for (const off of sessionOffs) {
@@ -119,6 +194,7 @@ export function apply(ctx) {
       } catch {
         // An older host without ensureList.
       }
+      loadCommunity(session);
       const stores = [
         [session && session.profiles, "subscribe"],
         [session && session.channels, "subscribe"],
@@ -145,6 +221,7 @@ export function apply(ctx) {
     }
     attach();
     return () => {
+      listeners.delete(listener);
       detach();
       if (typeof offRelay === "function") {
         try {
@@ -256,30 +333,36 @@ export function apply(ctx) {
 
   function AgentCard({ agent, roster, focused, onNote }) {
     const [busy, setBusy] = React.useState(false);
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      if (focused && ref.current && typeof ref.current.scrollIntoView === "function") {
+        ref.current.scrollIntoView({ block: "center" });
+      }
+    }, [focused]);
+    // Opening the channel leaves this page, so anything to say about the ask is shown before the click.
     const ask = async (channel) => {
       setBusy(true);
+      onNote("");
       try {
         await openChannel(roster, channel.id);
-        onNote(
-          channel.join
-            ? `Opened #${channel.name}. Join it, then type @${agent.name} and your ask.`
-            : `Opened #${channel.name}. Type @${agent.name} and your ask.`,
-        );
       } catch (error) {
         onNote(String((error && error.message) || error));
       } finally {
         setBusy(false);
       }
     };
+    const first = agent.askIn[0];
     return h(
       "article",
       {
+        ref,
         className: "ui-card",
         style: {
           ...styles.card,
           ...(focused ? { outline: "2px solid var(--text-categorical-green)", outlineOffset: "-2px" } : {}),
         },
         "aria-label": agent.name,
+        "aria-current": focused ? "true" : undefined,
       },
       h(
         "div",
@@ -290,12 +373,7 @@ export function apply(ctx) {
         h("h3", { style: { ...styles.h3, flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, agent.name),
         agent.presence ? pill(presenceLabel[agent.presence], presenceTone[agent.presence]) : null,
       ),
-      rowsBox([
-        agent.hosted
-          ? ["Where it runs", pill("Hosted · 24/7", "ok"), "On the shared host, so it answers while laptops are closed."]
-          : ["Where it runs", pill("Its owner's computer"), "Answers only while its owner's Buzz is open, and by default only its owner."],
-        ["Run by", agent.ownerName || "Not known"],
-      ]),
+      rowsBox([["Run by", agent.ownerName || "Not known"]]),
       agent.about ? h("p", { style: styles.muted }, agent.about) : null,
       agent.askIn.length
         ? h(
@@ -309,28 +387,66 @@ export function apply(ctx) {
               ),
             ),
           )
-        : h("p", { style: styles.faint }, "It isn't in a channel you're in. Ask whoever runs it to add it to one you share."),
+        : h("p", { style: styles.faint }, "It isn't in #agents or another channel you can ask in. Ask whoever runs it to add it to #agents."),
+      first
+        ? h(
+            "p",
+            { style: styles.faint },
+            first.join
+              ? `Opens #${first.name}: join it there, then type @${agent.name} and your ask.`
+              : `Opens #${first.name}: type @${agent.name} and your ask.`,
+          )
+        : null,
     );
+  }
+
+  /** The agent a sidebar row asked to show: from the page's route prop, or from Buzz's navigation entry. */
+  function focusedAgent(props) {
+    const fromProps = props && props.route && props.route.params ? props.route.params.agent : undefined;
+    if (fromProps) return fromProps;
+    try {
+      const entry = ctx.navigation.snapshot ? ctx.navigation.snapshot().entry : null;
+      const target = entry && entry.target;
+      if (target && target.kind === "page" && target.pageId === PAGE_ID && target.route && target.route.params) {
+        return target.route.params.agent;
+      }
+    } catch {
+      // An older host without a navigation snapshot.
+    }
+    return undefined;
   }
 
   function CommunityAgents(props) {
     const roster = useRoster();
-    const focus = props && props.route && props.route.params ? props.route.params.agent : undefined;
+    const [, setNavTick] = React.useState(0);
+    React.useEffect(() => {
+      if (typeof ctx.navigation.subscribe !== "function") return undefined;
+      const off = ctx.navigation.subscribe(() => setNavTick((n) => n + 1));
+      return typeof off === "function" ? off : undefined;
+    }, []);
+    const focus = focusedAgent(props);
     const [note, setNote] = React.useState("");
-    const group = (title, sub, list) =>
-      list.length
-        ? h(
-            "section",
-            { "aria-label": title, style: { display: "flex", flexDirection: "column", gap: "var(--space-3, 12px)" } },
-            h("h2", { style: styles.h2 }, `${title} (${list.length})`),
-            h("p", { style: styles.muted }, sub),
-            h(
-              "div",
-              { style: styles.grid },
-              ...list.map((agent) => h(AgentCard, { key: agent.pubkey, agent, roster, focused: agent.pubkey === focus, onNote: setNote })),
-            ),
-          )
-        : null;
+    // One group per owner: your own first, then the owners with the most agents.
+    const owners = new Map();
+    for (const agent of roster.agents) {
+      const key = agent.ownerName || "Owner not known";
+      if (!owners.has(key)) owners.set(key, []);
+      owners.get(key).push(agent);
+    }
+    const groups = [...owners.entries()].sort(
+      ([a, listA], [b, listB]) => Number(b === "You") - Number(a === "You") || listB.length - listA.length || a.localeCompare(b),
+    );
+    const group = (owner, list) =>
+      h(
+        "section",
+        { key: owner, "aria-label": owner, style: { display: "flex", flexDirection: "column", gap: "var(--space-3, 12px)" } },
+        h("h2", { style: styles.h2 }, `${owner === "You" ? "Yours" : `Run by ${owner}`} (${list.length})`),
+        h(
+          "div",
+          { style: styles.grid },
+          ...list.map((agent) => h(AgentCard, { key: agent.pubkey, agent, roster, focused: agent.pubkey === focus, onNote: setNote })),
+        ),
+      );
     return h(
       "section",
       { style: styles.page, "aria-label": "Agents in this community" },
@@ -350,8 +466,7 @@ export function apply(ctx) {
         : roster.agents.length === 0
           ? h("p", { style: styles.muted }, "No agents in this community yet.")
           : null,
-      group("Hosted agents", "They run around the clock on the community's shared host.", roster.agents.filter((a) => a.hosted)),
-      group("People's own agents", "They run on their owners' computers.", roster.agents.filter((a) => !a.hosted)),
+      ...groups.map(([owner, list]) => group(owner, list)),
     );
   }
 
