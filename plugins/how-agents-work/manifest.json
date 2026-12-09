@@ -1,0 +1,6 @@
+{
+  "id": "nexus.agents",
+  "name": "How agents work",
+  "apiVersion": 1,
+  "description": "How people and agents work together in this community, in plain words: who owns each agent, how to ask one, what needs a person's approval and where agents run. The page's text lives in the canvas of the #agents channel. Adds a Setup tab to agents' pages."
+}

@@ -40,7 +40,7 @@ export function apply(ctx) {
       }
     }
   };
-  const loads = new WeakMap(); // session -> { at, channels }
+  const loads = new WeakMap(); // session -> { at, channels, agents, failed }
 
   const tagOf = (event, name) => (Array.isArray(event.tags) ? event.tags.find((t) => Array.isArray(t) && t[0] === name) : undefined);
 
@@ -69,6 +69,35 @@ export function apply(ctx) {
     return channels;
   }
 
+  /** The agent profiles among the relay's kind-0 events, newest per key: marked bot, or carrying an owner
+   * attestation ("auth" tag). Buzz's profile store is a cache with a size limit, so an agent it has evicted, or
+   * never loaded, is still listed from these. */
+  function relayAgents(events) {
+    const newest = new Map();
+    for (const event of Array.isArray(events) ? events : []) {
+      if (!event || event.kind !== 0 || !AGENT_KEY.test(event.pubkey)) continue;
+      const seen = newest.get(event.pubkey);
+      if (!seen || seen.created_at < event.created_at) newest.set(event.pubkey, event);
+    }
+    const agents = new Map();
+    for (const [pubkey, event] of newest) {
+      let content = {};
+      try {
+        content = JSON.parse(event.content || "{}") || {};
+      } catch {
+        content = {};
+      }
+      if (content.bot !== true && !tagOf(event, "auth")) continue;
+      const name = [content.display_name, content.name].find((value) => typeof value === "string" && value.trim());
+      agents.set(pubkey, {
+        name: name ? name.trim() : "",
+        picture: typeof content.picture === "string" ? content.picture : "",
+        about: typeof content.about === "string" ? content.about : "",
+      });
+    }
+    return agents;
+  }
+
   // Buzz takes at most 500 events per relay read, so a read pages back by created_at, up to MAX_PAGES pages.
   const PAGE = 500;
   const MAX_PAGES = 8;
@@ -78,7 +107,8 @@ export function apply(ctx) {
     const last = loads.get(session);
     if (last && Date.now() - last.at < RELOAD_AFTER_MS) return;
     const channelsSoFar = last ? last.channels : [];
-    loads.set(session, { at: Date.now(), channels: channelsSoFar, failed: last ? last.failed : false });
+    const agentsSoFar = last ? last.agents : new Map();
+    loads.set(session, { at: Date.now(), channels: channelsSoFar, agents: agentsSoFar, failed: last ? last.failed : false });
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
     const readAll = async (filter) => {
@@ -106,6 +136,7 @@ export function apply(ctx) {
       loads.set(session, {
         at: Date.now(),
         channels: channels.status === "fulfilled" ? relayChannels(channels.value) : channelsSoFar,
+        agents: profiles.status === "fulfilled" ? relayAgents(profiles.value) : agentsSoFar,
         failed: profiles.status === "rejected" || channels.status === "rejected",
       });
       notifyAll();
@@ -157,8 +188,7 @@ export function apply(ctx) {
     const load = loads.get(session) || {};
     const fromRelay = load.channels || [];
     const agents = [];
-    profiles.forEach((profile, pubkey) => {
-      if (!profile || !profile.isAgent || !AGENT_KEY.test(pubkey)) return;
+    const listAgent = (profile, pubkey) => {
       let ownerKey = null;
       try {
         ownerKey = session.profiles.owner ? session.profiles.owner(pubkey) : null;
@@ -184,7 +214,18 @@ export function apply(ctx) {
         presence: ["online", "away", "offline"].includes(presence) ? presence : undefined,
         askIn: askChannels(channels, fromRelay, pubkey, base.viewer),
       });
+    };
+    profiles.forEach((profile, pubkey) => {
+      if (profile && profile.isAgent && AGENT_KEY.test(pubkey)) listAgent(profile, pubkey);
     });
+    // Agents the relay holds that Buzz's profile cache doesn't (evicted, or not loaded yet).
+    const listed = new Set(agents.map((agent) => agent.pubkey));
+    for (const [pubkey, found] of load.agents || []) {
+      if (listed.has(pubkey)) continue;
+      const cached = profiles.get ? profiles.get(pubkey) : null;
+      if (cached && cached.isAgent === false) continue;
+      listAgent({ name: found.name, nameIsFallback: !found.name, picture: found.picture, about: found.about }, pubkey);
+    }
     agents.sort((a, b) => a.name.localeCompare(b.name));
     return { ...base, status: "ready", agents, partial: Boolean(load.failed) };
   }

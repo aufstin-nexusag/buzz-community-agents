@@ -1,0 +1,6 @@
+{
+  "id": "nexus.roadmap",
+  "name": "Team roadmap",
+  "apiVersion": 1,
+  "description": "A shared board of what the team is working on: Now, Next, Later and Done. Cards live in the canvas of the #roadmap channel, so everyone in the community sees the same roadmap."
+}

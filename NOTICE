@@ -1,4 +1,7 @@
-Agents in this community, a Buzz plugin
+Buzz community plugins
 Copyright 2026 the buzz-community-agents authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The Team roadmap plugin reads and writes the roadmap section format of Black 4's Roadmap
+plugin (black4.roadmap), also Apache-2.0.
