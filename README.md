@@ -120,8 +120,9 @@ else in the canvas as it was.
 | `thread` | Optional `{ "channel", "id", "root" }` of the agent's Buzz thread, for an "Open the agent's thread" link |
 | `createdAt` | Optional Unix seconds |
 
-The plugin rewrites the section in its own form on each decision (each record URL-encoded). A record it can't read is
-left as written and counted on the page, never dropped.
+A decision changes only that review's record line (written back URL-encoded) and the plugin's own summary line just
+above it. Every other line in the canvas stays as written. A record it can't read is left as it is and counted on the
+page. Keep each record on one line.
 
 ### How an agent reads the decision
 

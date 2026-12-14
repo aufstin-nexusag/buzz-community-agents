@@ -39,7 +39,7 @@ const escapeMarkdown = (value) => value.replace(/[\\`*_{}[\]<>#!|~]/g, "\\$&");
 function cleanItem(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const title = typeof raw.title === "string" ? raw.title.trim().replace(/\s+/g, " ") : "";
-  if (!ID.test(raw.id) || !title || title.length > 160) return null;
+  if (typeof raw.id !== "string" || !ID.test(raw.id) || !title || title.length > 160) return null;
   const kind = raw.kind === undefined ? "page" : raw.kind;
   const status = raw.status === undefined ? "open" : raw.status;
   if (!["page", "media"].includes(kind) || !(status in STATUS_LABEL)) return null;
@@ -53,7 +53,14 @@ function cleanItem(raw) {
   const thread = raw.thread;
   if (
     thread !== undefined &&
-    !(thread && LINK_CHANNEL.test(thread.channel) && HEX.test(thread.id) && (!thread.root || HEX.test(thread.root)))
+    !(
+      thread &&
+      typeof thread.channel === "string" &&
+      LINK_CHANNEL.test(thread.channel) &&
+      typeof thread.id === "string" &&
+      HEX.test(thread.id) &&
+      (thread.root === undefined || (typeof thread.root === "string" && HEX.test(thread.root)))
+    )
   )
     return null;
   const decision = raw.decision;
@@ -71,32 +78,32 @@ function cleanItem(raw) {
   return { ...raw, title, kind, status };
 }
 
-function renderSection(items, unreadable) {
-  const lines = [
+// '-' is legal in URLs but not inside an HTML comment pair.
+const recordLine = (item) => `${ENTRY}${encodeURIComponent(JSON.stringify(item)).replaceAll("-", "%2D")} -->`;
+const summaryLine = (item) =>
+  `- **${STATUS_LABEL[item.status]}** · ${escapeMarkdown(item.title)}${item.by ? ` · ${escapeMarkdown(item.by)}` : ""}`;
+const SUMMARY = /^- \*\*(Waiting|Approved|Changes asked)\*\* · /;
+const itemLines = (item) => [summaryLine(item), recordLine(item), ""];
+
+/** A new section, for a canvas that has none. */
+function renderSection(items) {
+  return [
     BEGIN,
     "",
     "## Reviews",
     "",
     "Filed by agents for a person to decide. Decide them in the Reviews plugin; the lines below are its records.",
     "",
-  ];
-  for (const item of items) {
-    // '-' is legal in URLs but not inside an HTML comment pair.
-    const record = encodeURIComponent(JSON.stringify(item)).replaceAll("-", "%2D");
-    lines.push(
-      `- **${STATUS_LABEL[item.status]}** · ${escapeMarkdown(item.title)}${item.by ? ` · ${escapeMarkdown(item.by)}` : ""}`,
-      `${ENTRY}${record} -->`,
-      "",
-    );
-  }
-  for (const line of unreadable) lines.push(line, "");
-  lines.push(END);
-  return lines.join("\n");
+    ...items.flatMap(itemLines),
+    END,
+  ].join("\n");
 }
 
-/** { items, unreadable, missing, write } for a canvas. A record that can't be
- * read is kept as it was (in `unreadable`) and shown as a count, never dropped.
- * `write(items)` keeps everything outside the section. */
+/** { items, unreadable, missing, write } for a canvas. `write(items)` changes
+ * only the record line of each readable review (and our summary line just above
+ * it) and adds new reviews before the end marker: every other line, inside the
+ * section or out, stays exactly as written. `unreadable` lists record lines it
+ * couldn't read; they are left as they are. */
 function parseReviews(content) {
   const all = typeof content === "string" ? content : "";
   const first = all.indexOf(BEGIN);
@@ -106,16 +113,18 @@ function parseReviews(content) {
       items: [],
       unreadable: [],
       missing: true,
-      write: (items) => `${all}${all ? "\n\n" : ""}${renderSection(items, [])}\n`,
+      write: (items) => `${all}${all ? "\n\n" : ""}${renderSection(items)}\n`,
     };
   if (last === -1)
     return { error: "The Reviews section in the #reviews canvas has no end marker. Restore its last good version from Canvas history." };
+  const start = first + BEGIN.length;
+  const lines = all.slice(start, last).split("\n");
   const items = [];
   const unreadable = [];
-  const seen = new Set();
-  for (const raw of all.slice(first + BEGIN.length, last).split("\n")) {
+  const recordAt = new Map(); // line index -> review id
+  lines.forEach((raw, index) => {
     const line = raw.trim();
-    if (!line.startsWith(ENTRY)) continue;
+    if (!line.startsWith(ENTRY)) return;
     let item = null;
     if (line.endsWith("-->")) {
       const payload = line.slice(ENTRY.length, -3).trim();
@@ -125,18 +134,26 @@ function parseReviews(content) {
         item = null;
       }
     }
-    if (!item || seen.has(item.id)) unreadable.push(line);
+    if (!item || items.some((known) => known.id === item.id)) unreadable.push(line);
     else {
-      seen.add(item.id);
+      recordAt.set(index, item.id);
       items.push(item);
     }
-  }
-  return {
-    items,
-    unreadable,
-    missing: false,
-    write: (next) => all.slice(0, first) + renderSection(next, unreadable) + all.slice(last + END.length),
+  });
+  const write = (next) => {
+    const byId = new Map(next.map((item) => [item.id, item]));
+    const out = lines.map((line, index) => {
+      const id = recordAt.get(index);
+      if (id !== undefined) return byId.has(id) ? recordLine(byId.get(id)) : line;
+      const below = recordAt.get(index + 1);
+      return below !== undefined && byId.has(below) && SUMMARY.test(line.trim()) ? summaryLine(byId.get(below)) : line;
+    });
+    const known = new Set(recordAt.values());
+    const added = next.filter((item) => !known.has(item.id)).flatMap(itemLines);
+    if (added.length) out.splice(out.length - (out[out.length - 1] === "" ? 1 : 0), 0, ...added);
+    return all.slice(0, start) + out.join("\n") + all.slice(last);
   };
+  return { items, unreadable, missing: false, write };
 }
 
 /** The change that records a decision on `id`, refused when someone else
@@ -639,6 +656,10 @@ export function apply(ctx) {
     const waiting = items.filter((item) => item.status === "open").length;
     const current = shown.find((item) => item.id === picked) || shown[0] || null;
     const currentId = current ? current.id : null;
+    // Pin what is on screen, so a refresh that brings a newer review can't swap it under the person's click.
+    useEffect(() => {
+      if (currentId && currentId !== picked) setPicked(currentId);
+    }, [currentId, picked]);
     useEffect(() => {
       setZoom(null);
       setComment("");
