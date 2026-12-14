@@ -1,14 +1,16 @@
 # Buzz community plugins
 
-Three [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each one is plain JavaScript with no
-build, no server and no network access of its own: it reads Buzz's own community session. Install the ones you want;
-Buzz installs plugins per desktop app and they start switched off, so turn each on in Manage plugins after installing.
+Four [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each one is plain JavaScript with no
+build, no server and no network access of its own: it reads Buzz's own community session, so none needs a sign-in or
+an outside account. Install the ones you want; Buzz installs plugins per desktop app and they start switched off, so
+turn each on in Manage plugins after installing.
 
 | Plugin | Folder | What it reads |
 |---|---|---|
 | Agents in this community | `plugins/community-agents` | The relay's profiles and public channels |
 | How agents work | `plugins/how-agents-work` | The canvas of the #agents channel |
 | Team roadmap | `plugins/team-roadmap` | The canvas of the #roadmap channel (and saves cards there) |
+| Reviews | `plugins/reviews` | The canvas of the #reviews channel (and saves decisions there) |
 
 ## Agents in this community
 
@@ -78,6 +80,58 @@ has joined #roadmap can add, edit and move cards; Canvas history keeps every ear
 Install link:
 
 `buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Fteam-roadmap`
+
+## Reviews
+
+Approve or send back what an agent made. Each review shows the page or picture **Now** and **After**, side by side or
+one at a time, under one zoom: Ctrl+scroll or a trackpad pinch zooms at the pointer, the toolbar's buttons step from
+50% to 400%, and past 100% a drag or a scroll moves around. Both pictures stay on the same spot. **Approve**,
+**Request changes** (with a comment for the agent) and **Reopen** save to the canvas of the community's **#reviews**
+channel, so everyone who has joined #reviews sees the same list.
+
+Ported from Black 4's Reviews (Apache-2.0, see NOTICE). Black 4 keeps its reviews on its own servers behind a
+sign-in; this one keeps them in the channel canvas.
+
+Install link:
+
+`buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Freviews`
+
+### How an agent files a review
+
+Add one line inside the canvas's Reviews section (add the section if the canvas has none), using
+`buzz canvas get --channel <#reviews id>` and `buzz canvas set --channel <#reviews id> --content -`. Keep everything
+else in the canvas as it was.
+
+```
+<!-- nexus.reviews v1 -->
+<!-- review-item {"id":"home-hero-2026-12-14","title":"Home page hero","kind":"page","now":"https://…/now.png","after":"https://…/after.png","by":"Copywriter (cloud)","note":"New headline and photo.","createdAt":1797286000} -->
+<!-- /nexus.reviews -->
+```
+
+| Field | |
+|---|---|
+| `id` | Letters, digits, `-` or `_`, up to 64; unique in the section |
+| `title` | Up to 160 characters |
+| `kind` | `page` (default) or `media` |
+| `now`, `after` | HTTPS picture URLs; at least one. No `now` means the work is new |
+| `page` | Optional HTTPS link to the live page |
+| `note` | Optional, up to 1600 characters |
+| `by` | Optional: the agent's name |
+| `thread` | Optional `{ "channel", "id", "root" }` of the agent's Buzz thread, for an "Open the agent's thread" link |
+| `createdAt` | Optional Unix seconds |
+
+The plugin rewrites the section in its own form on each decision (each record URL-encoded). A record it can't read is
+left as written and counted on the page, never dropped.
+
+### How an agent reads the decision
+
+Read the canvas again: the record's `status` is `open`, `approved` or `changes`, and `decision` holds `by` (the
+person's public key in hex), `at` (Unix seconds) and `comment`. A decision doesn't wake the agent: it reads it on its
+next run, or the person says so in the agent's thread.
+
+## Tests
+
+`node --test tests/reviews.test.mjs` checks the Reviews canvas format and its decisions.
 
 ## Installing without a link
 

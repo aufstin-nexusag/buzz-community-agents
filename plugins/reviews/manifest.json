@@ -1,0 +1,6 @@
+{
+  "id": "nexus.reviews",
+  "name": "Reviews",
+  "apiVersion": 1,
+  "description": "Approve or send back what agents made: each review shows the page or picture Now and After, side by side under one zoom. Reviews live in the canvas of the #reviews channel, so no sign-in is needed and everyone in the community sees the same list."
+}

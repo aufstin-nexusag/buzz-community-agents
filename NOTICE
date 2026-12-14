@@ -5,3 +5,10 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 The Team roadmap plugin reads and writes the roadmap section format of Black 4's Roadmap
 plugin (black4.roadmap), also Apache-2.0.
+
+The Reviews plugin (plugins/reviews) is ported from Black 4's Reviews in Black 4 Core
+(https://github.com/joeyblack4/black4-buzz, src/reviews and kit/buzz-ui.js),
+by Black 4, licensed under the Apache License, Version 2.0. Changed: its review
+queue and decisions are kept in a Buzz channel canvas instead of Black 4's servers, so
+it needs no Black 4 account; its screens are rewritten for that; its zoom is Black 4's
+kit Zoom. The changes are marked at the top of plugins/reviews/plugin.js.
