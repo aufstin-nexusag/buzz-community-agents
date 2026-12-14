@@ -82,7 +82,6 @@ function cleanItem(raw) {
 const recordLine = (item) => `${ENTRY}${encodeURIComponent(JSON.stringify(item)).replaceAll("-", "%2D")} -->`;
 const summaryLine = (item) =>
   `- **${STATUS_LABEL[item.status]}** · ${escapeMarkdown(item.title)}${item.by ? ` · ${escapeMarkdown(item.by)}` : ""}`;
-const SUMMARY = /^- \*\*(Waiting|Approved|Changes asked)\*\* · /;
 const itemLines = (item) => [summaryLine(item), recordLine(item), ""];
 
 /** A new section, for a canvas that has none. */
@@ -142,11 +141,19 @@ function parseReviews(content) {
   });
   const write = (next) => {
     const byId = new Map(next.map((item) => [item.id, item]));
+    const parsedById = new Map(items.map((item) => [item.id, item]));
+    // Only a review the change replaced is rewritten (decide keeps the parsed object for the rest), keeping the
+    // line's own indent and line ending.
+    const changed = (id) => byId.has(id) && byId.get(id) !== parsedById.get(id);
+    const keepShape = (raw, text) => `${raw.match(/^\s*/)[0]}${text}${raw.endsWith("\r") ? "\r" : ""}`;
     const out = lines.map((line, index) => {
       const id = recordAt.get(index);
-      if (id !== undefined) return byId.has(id) ? recordLine(byId.get(id)) : line;
+      if (id !== undefined) return changed(id) ? keepShape(line, recordLine(byId.get(id))) : line;
       const below = recordAt.get(index + 1);
-      return below !== undefined && byId.has(below) && SUMMARY.test(line.trim()) ? summaryLine(byId.get(below)) : line;
+      // Our own summary line for that review, as it was; a person's note that only looks like one stays.
+      return below !== undefined && changed(below) && line.trim() === summaryLine(parsedById.get(below))
+        ? keepShape(line, summaryLine(byId.get(below)))
+        : line;
     });
     const known = new Set(recordAt.values());
     const added = next.filter((item) => !known.has(item.id)).flatMap(itemLines);
@@ -702,7 +709,7 @@ export function apply(ctx) {
         { style: styles.row },
         h(Button, { variant: tab === "open" ? "prominent" : "ghost", "aria-pressed": tab === "open", onClick: () => setTab("open") }, `Waiting (${waiting})`),
         h(Button, { variant: tab === "decided" ? "prominent" : "ghost", "aria-pressed": tab === "decided", onClick: () => setTab("decided") }, `Decided (${items.length - waiting})`),
-        h(Button, { variant: "ghost", onClick: () => void load() }, "Refresh"),
+        h(Button, { variant: "ghost", disabled: busy, onClick: () => void load() }, "Refresh"),
       ),
     );
     const where = h(

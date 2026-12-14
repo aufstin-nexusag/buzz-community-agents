@@ -113,7 +113,7 @@ else in the canvas as it was.
 | `id` | Letters, digits, `-` or `_`, up to 64; unique in the section |
 | `title` | Up to 160 characters |
 | `kind` | `page` (default) or `media` |
-| `now`, `after` | HTTPS picture URLs; at least one. No `now` means the work is new |
+| `now`, `after` | HTTPS picture URLs; at least one. No `now` means the work is new. The viewer's Buzz loads them from that host, so agents should use hosts the community trusts |
 | `page` | Optional HTTPS link to the live page |
 | `note` | Optional, up to 1600 characters |
 | `by` | Optional: the agent's name |

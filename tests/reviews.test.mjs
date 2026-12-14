@@ -79,6 +79,36 @@ test("a decision keeps every other line in the section: notes, broken multi-line
   assert.equal(again.split("<!-- review-item").length, next.split("<!-- review-item").length);
 });
 
+test("a decision rewrites only the decided review: others, look-alike notes, indents and CRLF stay", () => {
+  const other = { ...item, id: "other", title: "A  spaced" };
+  const decided = { ...item, id: "b", title: "B" };
+  const section = [
+    BEGIN,
+    `<!-- review-item ${JSON.stringify(other)} -->`,
+    "- **Approved** · my hand note",
+    `  <!-- review-item ${JSON.stringify(decided)} -->`,
+    END,
+  ].join("\r\n");
+  const parsed = parseReviews(section);
+  const next = parsed.write(decide("b", "open", "approved", { by: "x", at: 1 })(parsed.items));
+  const before = section.split("\n");
+  const after = next.split("\n");
+  assert.equal(after.length, before.length);
+  assert.equal(after[1], before[1], "the other review's plain JSON line is untouched");
+  assert.equal(after[2], before[2], "a person's note that looks like a summary stays");
+  assert.ok(after[3].startsWith("  <!-- review-item ") && after[3].endsWith(" -->\r"), "indent and CRLF kept");
+  assert.equal(parseReviews(next).items.find((i) => i.id === "b").status, "approved");
+  // No change, no rewrite (the save path writes from the same parse it read).
+  const again = parseReviews(next);
+  assert.equal(again.write(again.items.map((i) => i)), next);
+  // Our own summary line above the decided review is refreshed in place.
+  const summed = next.replace("  <!-- review-item %7B%22id%22%3A%22b%22", "- **Approved** · B · Copywriter (cloud)\r\n  <!-- review-item %7B%22id%22%3A%22b%22");
+  const p = parseReviews(summed);
+  const reopened = p.write(decide("b", "approved", "open")(p.items));
+  assert.ok(reopened.includes("- **Waiting** · B · Copywriter (cloud)\r\n"));
+  assert.ok(reopened.includes("- **Approved** · my hand note\r\n"));
+});
+
 test("records with no id or a thread without a channel are refused", () => {
   const { cleanItem } = reviewsFormat;
   assert.equal(cleanItem({ ...item, id: undefined }), null);
