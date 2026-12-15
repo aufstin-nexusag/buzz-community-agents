@@ -111,11 +111,17 @@ test("control characters other than tabs and line breaks are dropped from messag
   assert.ok(threads[0].text.includes("You: abc\td\n"), threads[0].text);
 });
 
-test("a message is logged whole up to 8,000 characters (an emoji is one), then cut with an ellipsis", () => {
+test("a message is logged whole up to 8,000 characters (an emoji is one) and 32,000 bytes, then cut between characters", () => {
   const smile = "\u{1F600}";
+  const heart = "❤️";
+  const flag = "\u{1F1FA}\u{1F1F8}";
+  const family = "\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}";
   const { threads } = section([
     msg(1, me, 100, "a".repeat(8000)), msg(2, me, 101, "b".repeat(9000)),
     msg(3, me, 102, smile.repeat(5000)), msg(4, me, 103, `${"c".repeat(7999)}${smile}`), msg(5, me, 104, smile.repeat(8001)),
+    msg(6, me, 105, `${"d".repeat(7999)}${heart}`), msg(7, me, 106, `${"e".repeat(7999)}${flag}`),
+    msg(8, me, 107, `${"f".repeat(7999)}${family}`), msg(9, me, 108, `${"g".repeat(8000)}${family}`),
+    msg(10, me, 109, family.repeat(2000)),
   ]);
   const text = threads.map((thread) => thread.text).join("");
   assert.ok(text.includes(`You: ${"a".repeat(8000)}\n`));
@@ -123,8 +129,28 @@ test("a message is logged whole up to 8,000 characters (an emoji is one), then c
   assert.ok(text.includes(`You: ${smile.repeat(5000)}\n`));
   assert.ok(text.includes(`You: ${"c".repeat(7999)}${smile}\n`));
   assert.ok(text.includes(`You: ${smile.repeat(8000)} …\n`));
+  // An emoji of several code points (a heart with its variation selector, a flag, a family) is one character.
+  assert.ok(text.includes(`You: ${"d".repeat(7999)}${heart}\n`));
+  assert.ok(text.includes(`You: ${"e".repeat(7999)}${flag}\n`));
+  assert.ok(text.includes(`You: ${"f".repeat(7999)}${family}\n`));
+  assert.ok(text.includes(`You: ${"g".repeat(8000)} …\n`));
+  // 2,000 families are 50,000 bytes: cut at 32,000 (1,280 of them), between two.
+  assert.ok(text.includes(`You: ${family.repeat(1280)} …\n`));
   // No half of a character is left.
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text));
+});
+
+test("names of people and channels are cut between characters", () => {
+  const family = "\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}";
+  const { threads } = claudeSync.renderSection({
+    host: "h", viewer: me, now: 500, zone: "UTC",
+    events: [msg(1, me, 100, "ask"), msg(2, agent, 200, "hi", 1)],
+    nameOf: () => `${"n".repeat(59)}${family}xxxxx`,
+    channelOf: () => `#${"c".repeat(78)}${family}zz`,
+  });
+  const text = threads[0].text;
+  assert.ok(text.startsWith(`### #${"c".repeat(78)}${family} · thread `), text.slice(0, 200));
+  assert.ok(text.includes(`them (${"n".repeat(59)}${family}, `));
 });
 
 test("no Buzz text carries a plain @ (Claude Code would follow it as an import)", () => {
@@ -200,6 +226,9 @@ test("append and ids commands take a whole piece or id list, memory commands a w
   assert.match(curate[5], /who handles or owns a kind of work/);
   assert.match(curate[5], /a rule that an agent, a person or a document reports inside such a line still moves/);
   assert.match(curate[6], /starts with the date and channel of the line its rule came from, then "Proposal:" or "Decide:"/);
+  // An answer on an access approval is a rule even when reported as answered, and two rules never share a line.
+  assert.match(curate[5], /The answer to an approval or a request about access \(.*\) is a rule too, even when a line reports it as answered or closed\./);
+  assert.match(curate[6], /a Decide while it is open, and never join different rules in one line\./);
   // A new log's header is appended, so two first syncs can't truncate each other's piece.
   assert.ok(manifest.host.commands.find((c) => c.id === "append-unix").args.join(" ").includes('." >> buzz-log.md || exit 1; fi;'));
   // The log header carries no ASCII at sign.
@@ -413,6 +442,59 @@ test("a backfill over 400,000 bytes is curated whole, in log order, each message
   assert.equal(cursor, all[all.length - 1]);
   assert.equal(store.getItem(PENDING), "");
   assert.equal(store.getItem("nexus.claude-sync.more.v1"), "0");
+});
+
+test("an unconfirmed piece of one community is resent before another community appends, so the waiting lines keep log order", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const big = (n) => ({ ...msg(n, me, now - 500 + n, `a${n} ${"q".repeat(4000)}`), id: hexId(n) });
+  const small = (n) => ({ ...msg(n, me, now - 400 + n, `b${n}`), id: hexId(n) });
+  const byOrigin = { "https://a.example": Array.from({ length: 20 }, (_, n) => big(n + 1)), "https://b.example": [101, 102, 103].map(small) };
+  let origin = "https://a.example";
+  let log = "";
+  const appends = [];
+  let listener;
+  const stop = apply({
+    relay: {
+      snapshot: () => ({ status: "ready", origin, viewer: me, session: { readRemote: async ([f]) => (f.authors || f["#e"] ? byOrigin[origin] : []) } }),
+      subscribe: (fn) => { listener = fn; return () => {}; },
+    },
+    host: {
+      runCommand: async (cmd, input) => {
+        if (cmd.startsWith("ids-")) {
+          const want = new Set(input.split("\n").filter(Boolean));
+          return [...[...log.matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]).filter((x) => want.has(x)), "ok"].join("\n");
+        }
+        if (cmd.startsWith("waiting-")) return `${log}\nok\n`;
+        if (cmd.startsWith("append-")) {
+          appends.push(input);
+          if (log.includes(`${input.slice(0, input.indexOf("\n"))}\n`)) return "had";
+          log += input;
+          // The second piece is written but its ok is lost (Buzz's 5 s deadline).
+          return appends.length === 2 ? null : "ok";
+        }
+        return "ok";
+      },
+    },
+  });
+  const settle = async () => { for (let n = 0; n < 40; n++) await tick(); };
+  await settle();
+  assert.equal(appends.length, 2);
+  // Community B syncs next: A's unconfirmed piece goes first ("had"), then B's.
+  origin = "https://b.example";
+  listener();
+  await settle();
+  assert.equal(appends[2], appends[1]);
+  // And A again: nothing new.
+  origin = "https://a.example";
+  listener();
+  await settle();
+  stop();
+  const ids = (text) => [...String(text).matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]);
+  assert.equal(ids(log).length, 23);
+  assert.equal(new Set(ids(log)).size, 23);
+  assert.deepEqual(ids(store.getItem(PENDING)), ids(log));
+  assert.equal(store.getItem("nexus.claude-sync.unsent.v1"), "{}");
 });
 
 test("a curation chunk never ends between two parts of one thread, even across a piece heading", () => {

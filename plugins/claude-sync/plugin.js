@@ -29,9 +29,11 @@ const DAYS = 7;
 const ROOT_DAYS = 30; // a reply today in a thread you last wrote in up to this long ago is still logged
 const LOCK_MS = 5 * 60 * 1000; // one sync at a time across copies of the plugin (an update mid-sync, two windows); a
 // running sync renews it at every read and command, so only a copy that died mid-sync leaves it, for at most this long
-// Characters (code points) of one message; longer ones are cut with "…" (with line prefixes about 40 KB at most, so
-// one fits a piece).
+// Characters of one message as people see them (an emoji is one, however many code points it takes), and its UTF-8
+// bytes; a longer one is cut between characters with "…". With line prefixes a message stays under 50 KB, so one
+// always fits a piece.
 const MAX_TEXT = 8000;
+const MAX_TEXT_BYTES = 32000;
 const APPEND_BYTES = 60000; // Leave room under the manifest commands' 65536-byte input limit.
 const CURATE_EVERY_MS = 3 * 60 * 60 * 1000;
 const CURATE_INPUT_BYTES = 150000; // new log lines per curation; the rest waits for the next one
@@ -73,8 +75,10 @@ resolved or older than 14 days unless still open. Attribute other people's point
 
 Rules never go in Decisions, Preferences, Open asks or Live context, not even as part of a line. A rule says who
 may, must or should do something, or who handles or owns a kind of work (even when a wiki or document says it); how
-something is approved, counted, reported or filed; or what a word means. For
-an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
+something is approved, counted, reported or filed; or what a word means. The answer to an approval or a request about
+access (a person's access to a system, channel or repo; an agent's scopes, keys or apps) is a rule too, even when a
+line reports it as answered or closed on a day: that line keeps only which approval was answered and "(see For Nexus
+OS)". For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
 (wake lists, edit lists, audiences), whom it serves and what it is for, its schedule, home channel, routes and
 hand-offs, and how it answers, formats, retries or handles errors. That holds even when it is my own preference or
 my decision about an agent, and when someone only reports it. A Decisions line about an agent says only "I created
@@ -83,8 +87,10 @@ myself, never how an agent or a tool works. An open ask about a rule says only w
 Nexus OS)". Facts about what happened are not rules and stay where they belong: what an agent did, found or answered
 in a given run, and on which day, is Live context. Put each rule once under "For Nexus OS (ask me first)", as one
 line whose text starts "Proposal:" (or "Decide:" for a question it leaves open), for me to approve before anyone
-files it in Nexus OS with propose_context_change; definitions and policies go there too. Two lines that state the
-same setting or step (an agent's wake list in a Proposal and a Decide, say) become one, a Decide while it is open.
+files it in Nexus OS with propose_context_change; definitions and policies go there too. Each line there starts with
+the date and channel of the log line its rule came from, and rules from different log lines share a line only when
+they state the same setting or step: two lines that do (an agent's wake list in a Proposal and a Decide, say) become
+one, a Decide while it is open.
 Every line in that last section is a "- " item. My DM answers go to the company brain only on my yes. Before you answer, read every line
 outside "For Nexus OS (ask me first)" and move any rule you find there. Never write a plain @ (write ＠). Keep the
 file under 12,000 characters. If nothing new matters, return the current file, with any rule moved.`;
@@ -95,7 +101,27 @@ log lines this time. Return the file cut to under 12,000 characters: drop what i
 Live context lines, then the oldest For Nexus OS lines. Everything else above still holds.`;
 
 const HEX = /^[0-9a-f]{64}$/;
-const bytes = (text) => new TextEncoder().encode(text).length;
+const encoder = new TextEncoder();
+const bytes = (text) => encoder.encode(text).length;
+/** The characters of `text` as people see them: grapheme clusters where Intl.Segmenter exists, else code points. */
+const graphemes = (text) =>
+  typeof Intl === "object" && typeof Intl.Segmenter === "function"
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) => part.segment)
+    : Array.from(text);
+/** `text` cut to at most `count` characters and `max` UTF-8 bytes, between characters, with `mark` after a cut. */
+function cut(text, count, max, mark = "") {
+  if (text.length <= count && bytes(text) <= max) return text;
+  let out = "";
+  let size = 0;
+  let n = 0;
+  for (const part of graphemes(text)) {
+    size += bytes(part);
+    if (n === count || size > max) return `${out}${mark}`;
+    out += part;
+    n += 1;
+  }
+  return out;
+}
 const LINE_BREAK = /\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]/;
 const oneLine = (text) => String(text || "").replace(/[\s\u0000-\u001f\u007f\u0085]+/g, " ").trim();
 // Claude Code follows @path imports in a file CLAUDE.md imports, so no Buzz text may carry a plain @.
@@ -123,20 +149,15 @@ function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now
     if (!threads.has(root)) threads.set(root, []);
     threads.get(root).push(event);
   }
-  const header = `## ${safe(oneLine(host)).slice(0, 260)} · synced ${time(now)}\n\n`;
+  const header = `## ${cut(safe(oneLine(host)), 260, 1040)} · synced ${time(now)}\n\n`;
   const threadBlocks = [...threads].map(([root, list]) => {
-    const channel = safe(oneLine(channelOf(tagValue(list[0], "h")))).slice(0, 80);
+    const channel = cut(safe(oneLine(channelOf(tagValue(list[0], "h")))), 80, 320);
     const heading = `### ${channel} · thread ${safe(oneLine(root)).slice(0, 8)}`;
     const messages = list.map((event) => {
       const yours = event.pubkey === viewer;
-      const who = yours ? "You" : `them (${safe(oneLine(nameOf(event.pubkey))).slice(0, 60)}, ${safe(oneLine(event.pubkey)).slice(0, 8)})`;
+      const who = yours ? "You" : `them (${cut(safe(oneLine(nameOf(event.pubkey))), 60, 240)}, ${safe(oneLine(event.pubkey)).slice(0, 8)})`;
       // Control characters other than tabs and line breaks go: a NUL makes grep read the log as binary.
-      let text = safe(String(event.content || "").replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").trim());
-      if (text.length > MAX_TEXT) {
-        // Counted in code points, so an emoji is one character and is never cut in half.
-        const chars = Array.from(text);
-        if (chars.length > MAX_TEXT) text = `${chars.slice(0, MAX_TEXT).join("")} …`;
-      }
+      const text = cut(safe(String(event.content || "").replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").trim()), MAX_TEXT, MAX_TEXT_BYTES, " …");
       // Every line break Markdown honours, so no text can start a line of its own.
       const [first, ...rest] = text.split(LINE_BREAK);
       const more = rest.filter((line) => line.trim()).map((line) => (yours ? `  ${line}` : `  > ${line}`));
@@ -155,7 +176,7 @@ function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now
 }
 
 /** A thread as blocks under `limit` bytes: whole, or split between messages with the heading repeated, so no message
- * is left out. One message always fits (MAX_TEXT). */
+ * is left out. One message always fits (MAX_TEXT_BYTES). */
 function blocksOf(thread, limit) {
   if (bytes(thread.text) <= limit) return [thread];
   const blocks = [];
@@ -323,7 +344,9 @@ export function apply(ctx) {
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
   // "1": buzz-log.md holds lines after the waiting ones (they reached PENDING_MAX_BYTES); read back once those are curated
   const MORE = "nexus.claude-sync.more.v1";
-  const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
+  // host -> the piece whose append hasn't said ok yet: {text, entries}. Every sync resends it first, so there is one
+  // at most.
+  const UNSENT = "nexus.claude-sync.unsent.v1";
   const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
   const SYNCED = "nexus.claude-sync.synced.v1"; // host -> when its last sync appended everything (seconds)
   const owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -685,11 +708,15 @@ export function apply(ctx) {
         fromLog = true;
       }
     }
-    // A piece whose append never said ok goes first, byte for byte; until it lands nothing newer is appended.
-    const waiting = unsent[host];
-    if (waiting && typeof waiting.text === "string" && Array.isArray(waiting.entries) && !(await send(host, waiting, fromLog))) {
-      curate();
-      return;
+    // A piece whose append never said ok goes first, byte for byte, whichever community it is from; until it lands
+    // nothing newer is appended, so the waiting lines keep the log's order (another community's pieces can't be logged
+    // after it but kept ahead of it).
+    for (const [from, waiting] of Object.entries(unsent)) {
+      if (!waiting || typeof waiting.text !== "string" || !Array.isArray(waiting.entries)) continue;
+      if (!(await send(from, waiting, fromLog))) {
+        curate();
+        return;
+      }
     }
     // A failed or incomplete read leaves all new messages for the next sync.
     const read = async (filter) => {

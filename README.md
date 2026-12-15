@@ -162,11 +162,14 @@ it meanwhile, your edit stays and the next sync curates again from it. That chec
 content: the prompt tells Claude to treat the log as data. One code fence around the whole answer is removed first.
 
 A failed or unusable answer keeps the memory and the waiting lines for the next try, 3 hours later. Each try after a
-failure takes half as many lines, down to an eighth, in whole threads (a thread bigger than that goes alone). An
+failure takes half as many lines, down to an eighth, in whole threads (a thread bigger than that goes alone, and one bigger than a log piece, about 60 KB, one logged
+part at a time). An
 answer that is empty, isn't the file's shape, or runs past 160,000 characters (both answers together) is unusable;
 if Claude still answers unusably three more times on that smallest helping, those lines are skipped: they stay in the
 log but not in the memory, and Buzz's console says so. A Claude that can't answer at all (signed out, offline: the
-process exits with an error) skips nothing; its lines wait. An answer whose only fault is being over 20 KB is
+process exits with an error) skips nothing; its lines wait, even if Claude errors on the same lines every time,
+since a sign-out or an outage looks the same: curation then retries them every 3 hours and Buzz's console shows
+the error. An answer whose only fault is being over 20 KB is
 followed, on the next sync, by a pass that gives Claude only the memory and asks it to cut the file under 12,000
 characters, dropping what is resolved and the oldest lines first, and the next try at the waiting lines takes a
 smaller helping. Three such passes at most: after that, until a curation of log lines is written, an answer over
@@ -176,19 +179,24 @@ plugin's stored data, the waiting lines are read back from the log after that me
 the next 400,000 bytes after `buzz-log.cursor` back from it, so a backfill of any size is curated whole, in order.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
-sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
+sends an unconfirmed piece again unchanged before it appends anything else, whichever community the piece came
+from, so the waiting lines keep the log's order; and the append commands skip a piece whose heading is already in the log,
 so a piece whose append missed Buzz's deadline isn't written twice (the command answers "had"). If the log has a
 piece's heading but not all of its last message (an append cut off while writing), its messages stay unlogged in
 the plugin's records, the next sync reads the waiting lines back from the log and then appends the messages the log
 lacks, so curation sees each message once. A message cut off after its id stays cut short in the log. A message
-longer than 8,000 characters (an emoji counts as one) is logged cut at that length, ending in "…". A log that doesn't end in a line break
+is logged whole up to 8,000 characters (an emoji counts as one, however many code points it takes) and 32,000
+bytes; a longer one is cut between characters at whichever limit it reaches first, ending in "…". Text in most
+languages stays under 32,000 bytes at 8,000 characters; a message mostly of emoji can reach the byte limit first.
+Names of people, channels and communities are cut between characters too. A log that doesn't end in a line break
 gets one before the next piece. Control characters other than tabs and line breaks are dropped from message text. A
 command Buzz kills can leave `.piece.tmp`, `.piece.tmp.tail`, `.waiting.tmp`, `buzz-log.cursor.tmp` or
 `buzz-memory.md.tmp` in `~/.claude/buzz` until its next run, which removes or replaces it.
 
 The memory keeps decisions, preferences, open asks and live context. Rules appear only under "For Nexus OS (ask me
 first)", each once, with the date and channel of the line they came from, as a "Proposal:" or a "Decide:" for your
-approval: who may, must or should do something, who handles or owns a kind of work (even as a wiki says it), how
+approval: who may, must or should do something, who handles or owns a kind of work (even as a wiki says it), the answer to an approval or a request about access
+(a person's access, an agent's scopes, keys or apps), even one reported as answered, how
 things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
 or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
 retries). A rule that an agent, a person or a document reports in a line about what happened moves there too. A line
