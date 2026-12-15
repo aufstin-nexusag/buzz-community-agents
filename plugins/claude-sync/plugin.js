@@ -1,16 +1,18 @@
 // Buzz to Claude: a Buzz plugin. API v1 module: plain JS, no build, no imports.
 //
 // Every 10 minutes and on community switches, append new messages in threads
-// you wrote in to ~/.claude/buzz/buzz-log.md. The first read covers 7 days.
-// Each message line starts with the message's id, and before appending the
-// plugin asks the log which of the new messages it already holds, so losing
-// this page's stored data never logs a message twice. A piece is stored before
-// its append and sent again unchanged until an append says ok.
+// you wrote in (in the last 30 days) to ~/.claude/buzz/buzz-log.md. The first
+// read covers 7 days. Each message line starts with the message's id, and
+// before appending the plugin asks the log which of the new messages it already
+// holds, so losing this page's stored data never logs a message twice. A piece
+// is stored before its append and sent again unchanged until an append says ok.
 // Every 3 hours the manifest's "curate" process (your own Claude Code, with no
-// tools, no MCP servers and none of your own settings or hooks) reads the
-// current buzz-memory.md from disk, gets the lines appended since the last
-// curation, and its answer replaces buzz-memory.md if it has the file's heading
-// and sections and you didn't edit the file meanwhile. A host command must
+// tools, no MCP servers, and no settings, hooks or CLAUDE.md files of any kind:
+// --setting-sources "") reads the current buzz-memory.md from disk, gets the
+// lines appended since the last curation, and its answer replaces
+// buzz-memory.md if it has the file's heading and sections and you didn't edit
+// the file meanwhile. buzz-log.cursor names the last curated message, so lost
+// storage can rebuild the waiting lines from the log. A host command must
 // finish within 5 s and Buzz ends everything it started, so the Claude call
 // runs as a declared process instead. Only the memory belongs in
 // ~/.claude/CLAUDE.md:
@@ -18,6 +20,9 @@
 export const inject = ["relay", "host"];
 
 const DAYS = 7;
+const ROOT_DAYS = 30; // a reply today in a thread you last wrote in up to this long ago is still logged
+const LOCK_MS = 5 * 60 * 1000; // one sync at a time across copies of the plugin (an update mid-sync, two windows); a
+// running sync renews it at every read and command, so only a copy that died mid-sync leaves it, for at most this long
 const MAX_TEXT = 1500;
 const APPEND_BYTES = 60000; // Leave room under the manifest commands' 65536-byte input limit.
 const CURATE_EVERY_MS = 3 * 60 * 60 * 1000;
@@ -51,8 +56,10 @@ Use these sections in order:
 One line per item, with its date and channel. Keep what helps future work. Drop chatter, greetings, thanks,
 acknowledgements and anything resolved or older than 14 days unless still open. Attribute other people's points
 to them ("Jim said ..."). Never keep company rules, definitions or policies as facts here: a rule for the company
-or its agents (who may do what, how something is reported, approved or counted) is one. List each as a one-line
-proposal under "For Nexus OS (ask me first)" for me to approve before anyone files it in Nexus OS with
+or its agents (who may do what, how something is reported, approved or counted) is one. What an agent or a desk may
+do, or how it reports, files or answers, is a rule even when it is my own preference or my decision about an agent:
+keep its text out of Decisions and Preferences (Decisions may say only that I changed agent X). List each rule as a
+one-line proposal under "For Nexus OS (ask me first)" for me to approve before anyone files it in Nexus OS with
 propose_context_change. My DM answers go to the company brain only on my yes. Never write a plain @ (write ＠).
 Keep the file under 12,000 characters. If nothing new matters, return the current file unchanged.`;
 
@@ -70,11 +77,12 @@ const rootOf = (event) => {
   return (refs.find((tag) => tag[3] === "root") || refs[0] || [])[1] || event.id;
 };
 
-// Check participation before filtering seen ids: the only new message may be someone else's reply.
-function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now, zone }) {
+// Check participation before filtering seen ids: the only new message may be someone else's reply. `mineRoots` adds
+// threads you wrote in before the events' window.
+function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now, zone, mineRoots = [] }) {
   const time = (seconds) =>
     new Date(seconds * 1000).toLocaleString("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const mine = new Set(events.filter((event) => event.pubkey === viewer).map(rootOf));
+  const mine = new Set([...events.filter((event) => event.pubkey === viewer).map(rootOf), ...mineRoots]);
   const fresh = events.filter((event) => mine.has(rootOf(event)) && !Object.hasOwn(seen, event.id));
   // Insertion order now gives both the first new message per thread and the messages within it.
   fresh.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
@@ -184,19 +192,25 @@ function blockEnds(text) {
 }
 
 /** The longest start of `text` that ends between blocks and stays under `limit` bytes, so a curation never starts
- * mid-thread; failing that, whole lines. */
+ * mid-thread: a cut before a thread's "(continued)" block only when no other cut fits; failing that, whole lines. */
 function headBlocks(text, limit) {
   let end = 0;
+  let clean = 0;
   for (const [at, size] of blockEnds(text)) {
     if (size > limit) break;
     end = at;
+    const next = text.slice(at, text.indexOf("\n", at) === -1 ? text.length : text.indexOf("\n", at));
+    if (!(next.startsWith("### ") && next.endsWith(" (continued)"))) clean = at;
   }
-  return end ? text.slice(0, end) : headLines(text, limit);
+  // A clean cut that holds no message (only a piece heading) would spend a Claude call on nothing.
+  const cut = clean && /\n- /.test(text.slice(0, clean)) ? clean : end;
+  return cut ? text.slice(0, cut) : headLines(text, limit);
 }
 
 /** Claude's answer as the new memory file, or null unless its first line is MEMORY_TITLE, it has every one of
- * MEMORY_SECTIONS as a line of its own in order, and it fits MEMORY_MAX_BYTES. Anything else (a slip, or an answer
- * someone's message steered) leaves the memory as it is. */
+ * MEMORY_SECTIONS as a line of its own in order, nothing but list items (and their indented lines) follows the last
+ * one, and it fits MEMORY_MAX_BYTES. This checks the shape only: an answer that keeps the shape is written, so what
+ * reaches the memory depends on the prompt and on Claude treating the log as data. */
 function memoryFrom(answer) {
   const text = safe(String(answer || "").replace(/\r\n?/g, "\n").trim());
   const lines = text.split("\n");
@@ -206,10 +220,21 @@ function memoryFrom(answer) {
     at = lines.indexOf(heading, at + 1);
     if (at === -1) return null;
   }
+  // Trailing chatter ("Done: ...") after the last section is a slip, not memory.
+  if (lines.slice(at + 1).some((line) => line.trim() && !/^(- |\s)/.test(line))) return null;
   return `${text}\n`;
 }
 
-export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, memoryFrom };
+/** The log text from its first piece or thread heading at a block start (a log read can begin mid-block or with the
+ * file's own header), ending with a blank line. */
+function fromBlockStart(text) {
+  const at = String(text).search(/(^|\n\n)#{2,3} /);
+  if (at === -1) return "";
+  const body = text.slice(at).replace(/^\n+/, "");
+  return body.endsWith("\n\n") ? body : body.replace(/\n*$/, "\n\n");
+}
+
+export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, memoryFrom, fromBlockStart };
 
 export function apply(ctx) {
   // Per start, not per module: Buzz may start the same loaded module again (turned off and on), and a problem that
@@ -225,6 +250,8 @@ export function apply(ctx) {
   const CURATED = "nexus.claude-sync.curated.v1"; // last attempt (milliseconds), shared across communities
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
   const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
+  const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
+  const owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const seen = Object.create(null);
   const unsent = Object.create(null);
@@ -245,6 +272,8 @@ export function apply(ctx) {
   } catch {
     // The log's ids still keep the messages of a lost piece from being written twice.
   }
+  // No stored waiting lines at all (a first start, or lost storage): the first sync rebuilds them from the log.
+  let pendingKnown = load(PENDING, null) !== null;
   let pending = load(PENDING, "");
   let curatedAt = 0;
   let curating = false;
@@ -258,6 +287,25 @@ export function apply(ctx) {
       // This page still remembers successful appends.
     }
   }
+
+  /** Takes the sync lock unless another copy of the plugin (same page or another window) took it under LOCK_MS ago.
+   * localStorage reads and writes don't yield, so within a page the check and the take can't interleave. */
+  function lock() {
+    const [who, at] = String(load(LOCK, "")).split(" ");
+    if (who && who !== owner && Date.now() - Number(at) < LOCK_MS) return false;
+    save(LOCK, `${owner} ${Date.now()}`);
+    return String(load(LOCK, "")).startsWith(`${owner} `);
+  }
+  function unlock() {
+    try {
+      if (String(load(LOCK, "")).startsWith(`${owner} `)) localStorage.removeItem(LOCK);
+    } catch {
+      // It expires after LOCK_MS.
+    }
+  }
+  const renew = () => {
+    if (String(load(LOCK, "")).startsWith(`${owner} `)) save(LOCK, `${owner} ${Date.now()}`);
+  };
 
   function prune(cutoff) {
     let changed = false;
@@ -278,6 +326,7 @@ export function apply(ctx) {
    * null. No fallback to the other command: an append that wrote its piece but missed the 5 s deadline must not run
    * again elsewhere; the next sync sends the same piece again, which the append command finds by its first line. */
   async function runOut(base, text) {
+    renew();
     try {
       const out = await ctx.host.runCommand(`${base}-${windows ? "windows" : "unix"}`, text);
       return out == null ? null : String(out);
@@ -317,10 +366,22 @@ export function apply(ctx) {
     return true;
   }
 
+  /** The log after the last curated message (buzz-log.cursor), at most its newest 400,000 bytes, from a block start;
+   * the whole log's newest part when no curation has run; null if it couldn't be read. */
+  async function waitingFromLog() {
+    const out = await runOut("waiting", "");
+    if (out === null) return null;
+    const text = out.replace(/\r\n/g, "\n");
+    const end = text.lastIndexOf("\nok");
+    if (end === -1 || text.slice(end).trim() !== "ok") return null;
+    return fromBlockStart(text.slice(0, end));
+  }
+
   /** Keeps appended text for the next curation; past PENDING_MAX_BYTES the oldest whole blocks go (buzz-log.md keeps
-   * them). */
+   * them, and lost storage rebuilds from the log's newest 400,000 bytes after the cursor). */
   function addPending(text) {
-    pending += text;
+    if (!pendingKnown) return; // the next rebuild from the log, which holds this text, sets the waiting lines
+    pending = String(load(PENDING, pending)) + text; // another copy of the plugin may have changed it
     const over = bytes(pending) - PENDING_MAX_BYTES;
     if (over > 0) {
       const cut = blockEnds(pending).find(([, size]) => size >= over);
@@ -333,7 +394,9 @@ export function apply(ctx) {
    * as it is on disk (the process reads it), then the prompt and the oldest waiting lines from here; a usable answer
    * replaces buzz-memory.md and frees those lines. */
   async function curate() {
-    if (curating || !pending) return;
+    if (curating || !pendingKnown) return;
+    pending = String(load(PENDING, pending)); // another copy of the plugin may have changed it
+    if (!pending) return;
     curatedAt = Math.max(curatedAt, Number(load(CURATED, 0)) || 0);
     if (Date.now() - curatedAt < CURATE_EVERY_MS) return;
     if (typeof ctx.host.spawn !== "function") return warnOnce("this Buzz can't start processes, so buzz-memory.md isn't kept");
@@ -370,6 +433,10 @@ export function apply(ctx) {
         return undefined;
       }
       if (!/\bok\b/.test(wrote)) return warnOnce("couldn't write ~/.claude/buzz/buzz-memory.md");
+      // The last message in the chunk marks where curation got to, so lost storage can rebuild what still waits.
+      const last = [...chunk.matchAll(/^- ([0-9a-f]{12}) /gm)].pop();
+      if (last && !(await run("cursor", last[1]))) warnOnce("couldn't write ~/.claude/buzz/buzz-log.cursor");
+      pending = String(load(PENDING, pending));
       if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
       save(PENDING, pending);
       // Lines still waiting (a first week's backfill is often more than one helping): the next sync curates them,
@@ -386,7 +453,18 @@ export function apply(ctx) {
     }
   }
 
+  /** One sync at a time across copies of the plugin: another copy's sync in progress skips this one (the next tick
+   * tries again), so the ids check and the appends after it can't interleave with another copy's. */
   async function sync() {
+    if (!lock()) return;
+    try {
+      await syncOnce();
+    } finally {
+      unlock();
+    }
+  }
+
+  async function syncOnce() {
     const state = ctx.relay.snapshot();
     const session = state && state.status === "ready" ? state.session : null;
     const viewer = (state && (state.viewer || (session && session.viewer))) || "";
@@ -403,6 +481,16 @@ export function apply(ctx) {
     const cutoff = since - 86400;
     prune(cutoff);
     const community = (seen[host] ??= {});
+    if (!pendingKnown) {
+      // Before anything is appended, so the rebuilt lines and later pieces don't overlap.
+      const rebuilt = await waitingFromLog();
+      if (rebuilt === null) warnOnce("couldn't read the waiting lines from ~/.claude/buzz/buzz-log.md");
+      else {
+        pending = rebuilt;
+        save(PENDING, pending);
+        pendingKnown = true;
+      }
+    }
     // A piece whose append never said ok goes first, byte for byte; until it lands nothing newer is appended.
     const waiting = unsent[host];
     if (waiting && typeof waiting.text === "string" && Array.isArray(waiting.entries) && !(await send(host, waiting))) {
@@ -411,6 +499,7 @@ export function apply(ctx) {
     }
     // A failed or incomplete read leaves all new messages for the next sync.
     const read = async (filter) => {
+      renew();
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -448,12 +537,16 @@ export function apply(ctx) {
       return [...found.values()];
     };
     const groups = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, n) => list.slice(n * size, (n + 1) * size));
+    // Your messages over ROOT_DAYS name your threads; only the last DAYS of them, and of replies, are logged.
+    const yours = await readAll({ authors: [viewer], since: now - ROOT_DAYS * 86400 });
+    const mineRoots = [...new Set(yours.map(rootOf))];
     const events = new Map();
-    for (const event of await readAll({ authors: [viewer] })) events.set(event.id, event);
-    const roots = [...new Set([...events.values()].map(rootOf))];
-    for (const group of groups(roots, 250)) {
+    for (const event of yours) if (event.created_at >= since) events.set(event.id, event);
+    for (const group of groups(mineRoots, 250)) {
       for (const event of await readAll({ "#e": group })) events.set(event.id, event);
     }
+    // The root of each thread with something new is its context, however old.
+    const roots = [...new Set([...events.values()].map(rootOf))];
     const missing = roots.filter((id) => !events.has(id));
     if (missing.length) {
       // The by-id lookup alone can return a root older than the seen store.
@@ -476,7 +569,8 @@ export function apply(ctx) {
       const channel = channels.find((item) => item.id === id);
       return channel && channel.name ? `#${channel.name}` : "a direct message or private channel";
     };
-    const render = () => renderSection({ host, viewer, events: [...events.values()], seen: community, nameOf, channelOf, now, zone });
+    const render = () =>
+      renderSection({ host, viewer, events: [...events.values()], seen: community, nameOf, channelOf, now, zone, mineRoots });
     let section = render();
     const fresh = section.threads.flatMap((thread) => thread.entries);
     if (fresh.length) {

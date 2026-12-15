@@ -134,33 +134,40 @@ next run, or the person says so in the agent's thread.
 ## Buzz to Claude
 
 While Buzz is open, the plugin checks the current community every 10 minutes and when you switch communities.
-The first sync on this computer brings in the last 7 days. Later syncs append only new messages and replies in
-threads you wrote in to `~/.claude/buzz/buzz-log.md`. The log grows over time. The plugin never rewrites or
-truncates it. It labels replies from other people and agents as `them (name, key)` and quotes their extra lines.
-Each message line starts with the first 12 characters of the message's id. Before appending, the plugin asks the
-log which of the new messages it already holds and leaves those out, so a message is logged once even if Buzz loses
-the plugin's stored data. A thread too long for one append is split between messages under a repeated heading.
-Reads page back past 500 messages.
+The first sync on this computer brings in the last 7 days. Later syncs append only new messages to
+`~/.claude/buzz/buzz-log.md`: yours, and replies in threads you wrote in during the last 30 days (with the thread's
+first message as context). The log grows over time. The plugin never rewrites or truncates it. It labels replies
+from other people and agents as `them (name, key)` and quotes their extra lines. Each message line starts with the
+first 12 characters of the message's id. Before appending, the plugin asks the log which of the new messages it
+already holds and leaves those out, so a message is logged once even if Buzz loses the plugin's stored data. A
+thread too long for one append is split between messages under a repeated heading. Reads page back past 500
+messages. One sync runs at a time, even with two copies of the plugin (an update mid-sync, or two Buzz windows).
 
 Every 3 hours, while new lines wait, the plugin starts its `curate` process: your own Claude Code
-(`claude -p --setting-sources project --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers and
-none of your own settings or hooks), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your own edits to it
-stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads; a first week's
-backfill takes a few rounds, ten minutes apart. Its answer replaces the memory only if it has the file's heading and
-all five sections in order, stays under 20 KB, and the file still matches the copy Claude was given
-(`buzz-memory.base`); if you edited it meanwhile, your edit stays and the next sync curates again from it. A failed or
-unusable answer keeps the memory and the waiting lines for the next try. Each appended piece's heading carries a tag,
-and the plugin stores the piece until an append says ok. The next sync sends an unconfirmed piece again unchanged, and
-the append commands skip a piece whose heading is already in the log, so a piece whose append missed Buzz's
-deadline isn't written twice. The memory keeps decisions, preferences, open asks
-and live context; company rules appear as proposals for your approval. Only that Claude Code call, on your own
-account, sends this content off your computer.
+(`claude -p --setting-sources "" --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers, and
+none of your settings, hooks or CLAUDE.md files), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your
+own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads; a
+first week's backfill takes a few rounds, ten minutes apart. Its answer replaces the memory only if it has the
+file's heading and all five sections in order, nothing but list items after the last one, stays under 20 KB, and the
+file still matches the copy Claude was given (`buzz-memory.base`, the memory as the last curation read it); if you
+edited it meanwhile, your edit stays and the next sync curates again from it. That checks the file's shape, not
+its content: the prompt tells Claude to treat the log as data. A failed or unusable answer keeps the memory and the
+waiting lines for the next try. After each curation, `buzz-log.cursor` names the last message it covered; if Buzz
+loses the plugin's stored data, the waiting lines are read back from the log after that message. At most 400,000
+bytes of lines wait for curation: past that, the oldest wait in the log only.
 
-Buzz asks you to allow its commands (appending, listing which message ids the log holds, and writing the memory:
-PowerShell on Windows, `sh` on macOS or Linux) and its one background process (`sh`, which finds `claude` and runs it). A host command must finish within
-5 seconds, which a Claude call can't, so curation runs as a declared process. Curation needs `sh` (on Windows, Git
-for Windows' shell) and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every @ in
-Buzz text and in the memory as ＠, so nothing becomes a file import.
+Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
+sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
+so a piece whose append missed Buzz's deadline isn't written twice. The memory keeps decisions, preferences, open
+asks and live context; company rules, including what an agent may do or how it reports, appear as proposals for
+your approval. Only that Claude Code call, on your own account, sends this content off your computer.
+
+Buzz asks you to allow its commands (appending, listing which message ids the log holds, writing the memory and
+the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one
+background process (`sh`, which finds `claude` and runs it). A host command must finish within 5 seconds, which a
+Claude call can't, so curation runs as a declared process. Curation needs `sh` (on Windows, Git for Windows' shell)
+and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every at sign in Buzz text and in
+the memory as ＠, so nothing becomes a file import.
 
 In `~/.claude/CLAUDE.md`, add the following line or replace the previous Buzz import with it. Import only the
 curated memory. The raw log stays separate and the plugin leaves the old file untouched.
@@ -175,7 +182,7 @@ Install link:
 
 ## Tests
 
-`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads, reply labels, append limits, retries, message ids, paging and curation.
+`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads, reply labels, append limits, retries, message ids, paging, older threads, the sync lock and curation.
 
 ## Installing without a link
 

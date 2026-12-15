@@ -128,13 +128,17 @@ test("a seen message still qualifies the thread, but only new messages determine
 
 test("append and ids commands take a whole piece or id list, memory commands a whole memory, and curate is a process", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugins/claude-sync/manifest.json", import.meta.url), "utf8"));
-  assert.deepEqual(Object.fromEntries(manifest.host.commands.map((cmd) => [cmd.id, cmd.maxInputBytes])), {
-    "append-unix": 65536, "append-windows": 65536, "ids-unix": 65536, "ids-windows": 65536,
-    "memory-unix": 32768, "memory-windows": 32768,
+  assert.deepEqual(Object.fromEntries(manifest.host.commands.map((cmd) => [cmd.id, [cmd.maxInputBytes, cmd.maxOutputBytes ?? null]])), {
+    // An id list outgrows Buzz's default output limit (432 ids failed live): 4000 ids per check fit 64 KB.
+    "append-unix": [65536, null], "append-windows": [65536, null], "ids-unix": [65536, 65536], "ids-windows": [65536, 65536],
+    "memory-unix": [32768, null], "memory-windows": [32768, null], "cursor-unix": [64, null], "cursor-windows": [64, null],
+    "waiting-unix": [64, 1048576], "waiting-windows": [64, 1048576],
   });
-  // An id list outgrows Buzz's default output limit (432 ids failed live): 4000 ids per check fit 64 KB.
-  for (const cmd of manifest.host.commands.filter((c) => c.id.startsWith("ids-"))) assert.equal(cmd.maxOutputBytes, 65536);
   assert.deepEqual(manifest.host.processes.map((proc) => proc.id), ["curate"]);
+  // No settings, hooks or CLAUDE.md files of any kind reach the curating Claude ("project" loaded ~/.claude/CLAUDE.md).
+  assert.ok(manifest.host.processes[0].args.join(" ").includes('--setting-sources ""'));
+  // The log header carries no ASCII at sign.
+  for (const cmd of manifest.host.commands.filter((c) => c.id.startsWith("append-"))) assert.ok(!cmd.args.join(" ").includes("every @"));
   // Buzz refuses an argument over 1024 bytes or holding a control character.
   for (const decl of [...manifest.host.commands, ...manifest.host.processes]) {
     for (const arg of decl.args) assert.ok(bytes(arg) <= 1024 && !/[\u0000-\u001f]/.test(arg), decl.id);
@@ -143,12 +147,17 @@ test("append and ids commands take a whole piece or id list, memory commands a w
 
 const SEEN = "nexus.claude-sync.seen.v1";
 const CURATED = "nexus.claude-sync.curated.v1";
+const PENDING = "nexus.claude-sync.pending.v1";
+const GOOD = [
+  "# What I've said in Buzz (kept by Claude)", "Kept.", "", "## Decisions", "- Dec 14, #ops: ship it (mail me at a@b.c)", "",
+  "## Preferences", "", "## Open asks", "", "## Live context", "", "## For Nexus OS (ask me first)", "",
+].join("\n");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function storage(t) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const data = new Map();
-  const store = { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)) };
+  const store = { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)), removeItem: (key) => data.delete(key) };
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
@@ -184,6 +193,7 @@ test("a failed piece stops the sync without another command, and the next sync r
   const attempts = [];
   await syncOnce(read, async (cmd, text) => {
     if (cmd.startsWith("ids-")) return "ok"; // the log holds none of them
+    if (cmd.startsWith("waiting-")) return "\nok\n"; // nothing waits
     attempts.push({ cmd, text });
     return attempts.length === 1 ? "ok" : null;
   });
@@ -235,6 +245,56 @@ test("an ids check that fails appends nothing", async (t) => {
   assert.ok(!calls.some((cmd) => cmd.startsWith("append-")));
 });
 
+test("a reply today in a thread I last wrote in 10 days ago is logged, with its root; 40 days ago is not", async (t) => {
+  storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const all = [
+    { ...msg(1, me, now - 10 * 86400, "old ask"), id: hexId(1) },
+    { ...msg(2, agent, now - 60, "answer today"), id: hexId(2), tags: [["h", "chan-1"], ["e", hexId(1), "", "root"]] },
+    { ...msg(3, me, now - 40 * 86400, "ancient"), id: hexId(3) },
+    { ...msg(4, agent, now - 60, "late reply"), id: hexId(4), tags: [["h", "chan-1"], ["e", hexId(3), "", "root"]] },
+  ];
+  const appended = [];
+  await syncOnce(async ([f]) => {
+    let list = all.filter((e) => (f.since === undefined || e.created_at >= f.since) && (f.until === undefined || e.created_at <= f.until));
+    if (f.authors) list = list.filter((e) => f.authors.includes(e.pubkey));
+    if (f["#e"]) list = list.filter((e) => e.tags.some((tag) => tag[0] === "e" && f["#e"].includes(tag[1])));
+    if (f.ids) list = all.filter((e) => f.ids.includes(e.id));
+    return list;
+  }, async (cmd, text) => { if (cmd.startsWith("append-")) appended.push(text); return "ok"; });
+  const log = appended.join("");
+  assert.ok(log.includes("answer today") && log.includes("old ask"));
+  assert.ok(!log.includes("late reply") && !log.includes("ancient"));
+});
+
+test("with no stored waiting lines, the first sync takes them from the log after the cursor", async (t) => {
+  const store = storage(t);
+  const calls = [];
+  await syncOnce(async () => [], async (cmd) => {
+    calls.push(cmd);
+    return cmd.startsWith("waiting-") ? "# Buzz log\n\nheader\n\n## h · synced x · t-2\n\n### #ops · thread 1\n- 0000000000b1 · x You: later\n\n\nok\n" : "ok";
+  });
+  assert.equal(calls.filter((cmd) => cmd.startsWith("waiting-")).length, 1);
+  assert.equal(store.getItem(PENDING), "## h · synced x · t-2\n\n### #ops · thread 1\n- 0000000000b1 · x You: later\n\n");
+});
+
+test("an answer with chatter after its last section is not written", () => {
+  assert.equal(claudeSync.memoryFrom(`${GOOD}\nDone: updated the file.`), null);
+  assert.ok(claudeSync.memoryFrom(`${GOOD}\n- one more\n  its second line`));
+});
+
+test("a sync another copy of the plugin is running is skipped", async (t) => {
+  const store = storage(t);
+  store.setItem("nexus.claude-sync.lock.v1", `someone-else ${Date.now()}`);
+  const calls = [];
+  await syncOnce(async () => [msg(1, me, Math.floor(Date.now() / 1000), "x")], async (cmd) => { calls.push(cmd); return "ok"; });
+  assert.deepEqual(calls, []);
+  store.setItem("nexus.claude-sync.lock.v1", `someone-else ${Date.now() - 6 * 60 * 1000}`); // a copy that died mid-sync
+  await syncOnce(async () => [msg(1, me, Math.floor(Date.now() / 1000), "x")], async (cmd) => { calls.push(cmd); return "ok"; });
+  assert.ok(calls.some((cmd) => cmd.startsWith("append-")));
+  assert.equal(store.getItem("nexus.claude-sync.lock.v1"), null);
+});
+
 test("a full page of my messages reads on backwards until a short page", async (t) => {
   storage(t);
   const now = Math.floor(Date.now() / 1000);
@@ -253,11 +313,6 @@ test("a full page of my messages reads on backwards until a short page", async (
   assert.ok(mine.every((e) => log.includes(`\n- ${e.id.slice(0, 12)} · `)));
 });
 
-const PENDING = "nexus.claude-sync.pending.v1";
-const GOOD = [
-  "# What I've said in Buzz (kept by Claude)", "Kept.", "", "## Decisions", "- Dec 14, #ops: ship it (mail me at a@b.c)", "",
-  "## Preferences", "", "## Open asks", "", "## Live context", "", "## For Nexus OS (ask me first)", "",
-].join("\n");
 
 /** A sync whose host can also spawn the curate process; `answer(input)` gives its stdout and exit code. */
 async function syncWithCurator(readRemote, answer, commands = []) {
