@@ -11,10 +11,10 @@
 // --setting-sources "") reads the current buzz-memory.md from disk, gets the
 // lines appended since the last curation; a second call with the same flags
 // (Opus, else Sonnet) then only moves rules left outside "For Nexus OS" into
-// it. That answer
-// replaces buzz-memory.md if it has the file's heading and sections and you
-// didn't edit the file meanwhile. buzz-log.cursor names the last curated message, so lost
-// storage can rebuild the waiting lines from the log. A host command must
+// it. That answer, or the first when it isn't usable, replaces buzz-memory.md
+// if it has the file's heading and sections and you didn't edit the file
+// meanwhile. buzz-log.cursor names the last curated message, so lost storage
+// can rebuild the waiting lines from the log. A host command must
 // finish within 5 s and Buzz ends everything it started, so the Claude call
 // runs as a declared process instead. Only the memory belongs in
 // ~/.claude/CLAUDE.md:
@@ -28,7 +28,7 @@ const DAYS = 7;
 const ROOT_DAYS = 30; // a reply today in a thread you last wrote in up to this long ago is still logged
 const LOCK_MS = 5 * 60 * 1000; // one sync at a time across copies of the plugin (an update mid-sync, two windows); a
 // running sync renews it at every read and command, so only a copy that died mid-sync leaves it, for at most this long
-const MAX_TEXT = 1500;
+const MAX_TEXT = 8000; // characters of one message; longer ones are cut with "…" (at most 24 KB, so one fits a piece)
 const APPEND_BYTES = 60000; // Leave room under the manifest commands' 65536-byte input limit.
 const CURATE_EVERY_MS = 3 * 60 * 60 * 1000;
 const CURATE_INPUT_BYTES = 150000; // new log lines per curation; the rest waits for the next one
@@ -276,6 +276,16 @@ function memoryFrom(answer, max = MEMORY_MAX_BYTES) {
   return `${text}\n`;
 }
 
+// The curate process prints the curation call's file, this line, then the rule-moving call's file (empty if it failed).
+const ANSWERS_MARK = "=== buzz-to-claude: rules moved ===";
+
+/** The curate process's answers, the rule-moving call's first: [moved, curated], or [all of it] with no mark. */
+function answersOf(out) {
+  const text = String(out || "").replace(/\r\n?/g, "\n");
+  const at = text.indexOf(`\n${ANSWERS_MARK}\n`);
+  return at === -1 ? [text] : [text.slice(at + ANSWERS_MARK.length + 2), text.slice(0, at)];
+}
+
 /** The log text from its first piece or thread heading at a block start (a log read can begin mid-block or with the
  * file's own header), ending with a blank line. */
 function fromBlockStart(text) {
@@ -285,7 +295,7 @@ function fromBlockStart(text) {
   return body.endsWith("\n\n") ? body : body.replace(/\n*$/, "\n\n");
 }
 
-export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, firstBlock, memoryFrom, fromBlockStart };
+export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, firstBlock, memoryFrom, answersOf, fromBlockStart };
 
 export function apply(ctx) {
   // Per start, not per module: Buzz may start the same loaded module again (turned off and on), and a problem that
@@ -519,7 +529,8 @@ export function apply(ctx) {
         if (trims + 1 >= TRIM_TRIES) save(TRIM, 0);
         return warnOnce(text);
       }
-      const count = code === 0 ? fails + 1 : Math.min(HALVINGS, fails + 1);
+      // Never lowers the count: an unanswered try between unusable answers doesn't put the skip off.
+      const count = code === 0 ? fails + 1 : Math.max(fails, Math.min(HALVINGS, fails + 1));
       if (code === 0 && chunk && count >= SKIP_AFTER) {
         save(FAILS, 0);
         warnOnce(`curation skipped ${bytes(chunk)} bytes of log lines after ${count} unusable answers in a row; they stay in ~/.claude/buzz/buzz-log.md only`);
@@ -537,7 +548,7 @@ export function apply(ctx) {
       proc = await ctx.host.spawn("curate", {
         onStdout: (data) => {
           out += data;
-          if (out.length > 4 * MEMORY_MAX_BYTES && proc && !overflow) {
+          if (out.length > 8 * MEMORY_MAX_BYTES && proc && !overflow) {
             overflow = true;
             proc.kill();
           }
@@ -551,11 +562,13 @@ export function apply(ctx) {
       await proc.end(`\n=== NOTE ===\n${note}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
       const exit = await proc.exited;
       const code = overflow ? 0 : exit; // killed for its size: an answer, just not a usable one
-      const next = code === 0 ? memoryFrom(out) : null;
-      if (!next && code === 0 && !overflow && !trim && trims < TRIM_TRIES && memoryFrom(out, Infinity)) {
+      // The rule-moving call's file when it is usable, else the curation call's own.
+      const answers = answersOf(out);
+      const next = code === 0 ? answers.map((answer) => memoryFrom(answer)).find(Boolean) ?? null : null;
+      if (!next && code === 0 && !overflow && !trim && trims < TRIM_TRIES && answers.some((answer) => memoryFrom(answer, Infinity))) {
         // Usable but too long: the next sync asks Claude only to shorten the memory, and the try after it takes a
         // smaller helping, which adds less.
-        save(FAILS, Math.min(HALVINGS, fails + 1));
+        save(FAILS, Math.max(fails, Math.min(HALVINGS, fails + 1)));
         save(TRIM, 1);
         curatedAt = 0;
         save(CURATED, 0);
