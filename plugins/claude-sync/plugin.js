@@ -52,13 +52,27 @@ function renderSection({ host, viewer, events, nameOf, channelOf, now, zone }) {
       const who = yours ? "You" : `them (${oneLine(nameOf(event.pubkey)).slice(0, 60)}, ${String(event.pubkey).slice(0, 8)})`;
       let text = String(event.content || "").trim();
       if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)} …`;
-      const [first, ...rest] = text.split(/\r?\n/);
+      // Every line break Markdown honours, so no text can start a line of its own.
+      const [first, ...rest] = text.split(/\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]/);
       const more = rest.filter((line) => line.trim()).map((line) => (yours ? `  ${line}` : `  > ${line}`));
       lines.push(`- ${time(event.created_at)} ${who}: ${first}`, ...more);
     }
     return `${lines.join("\n")}\n`;
   });
   return { header, threads: threadBlocks };
+}
+
+/** A thread block cut to whole lines under `limit` bytes (its heading and first messages), "" if even the heading
+ * doesn't fit. */
+function fitBlock(block, limit) {
+  if (bytes(block) <= limit) return block;
+  const note = "  (the rest of this thread is left out to keep this file small)\n";
+  let out = "";
+  for (const line of block.split("\n")) {
+    if (bytes(out) + bytes(line) + 1 + bytes(note) > limit) break;
+    out += `${line}\n`;
+  }
+  return out ? `${out}${note}` : "";
 }
 
 /** The whole file: communities with activity in the last DAYS days, newest first,
@@ -84,10 +98,13 @@ function renderFile(sections, now) {
     left -= cost;
     const kept = [];
     for (let i = section.threads.length - 1; i >= 0; i--) {
-      const size = bytes(section.threads[i]) + 1;
-      if (size > left) break;
+      // A thread too big for what is left is skipped, so smaller ones still fit; one bigger than a quarter of the
+      // file is cut to its first lines first, so the newest thread is never lost whole.
+      const block = fitBlock(section.threads[i], Math.min(left - 1, MAX_BYTES / 4));
+      const size = bytes(block) + 1;
+      if (!block || size > left) continue;
       left -= size;
-      kept.unshift(section.threads[i]);
+      kept.unshift(block);
     }
     const dropped = section.threads.length - kept.length;
     const note = dropped ? `(${dropped} older thread${dropped === 1 ? "" : "s"} left out to keep this file small.)\n` : "";
@@ -113,9 +130,12 @@ export function apply(ctx) {
   let lastKey = "";
 
   async function write(text) {
-    for (const id of ["write-unix", "write-windows"]) {
+    // PowerShell first on Windows: a Git sh there may have a HOME that isn't the folder Claude Code reads.
+    const windows = /Windows/i.test((globalThis.navigator && globalThis.navigator.userAgent) || "");
+    for (const id of windows ? ["write-windows", "write-unix"] : ["write-unix", "write-windows"]) {
       try {
-        if ((await ctx.host.runCommand(id, text)) != null) return true;
+        // Both commands print "ok" only after the file is in place.
+        if (/\bok\b/.test(String((await ctx.host.runCommand(id, text)) ?? ""))) return true;
       } catch {
         // That command isn't on this computer; try the next.
       }
@@ -138,9 +158,30 @@ export function apply(ctx) {
     })();
     const now = Math.floor(Date.now() / 1000);
     const since = now - DAYS * 86400;
+    // A read that fails, hangs past 30 s or returns no list ends this sync without writing, so the last good file
+    // stays and the next sync can start.
     const read = async (filter) => {
-      const batch = await session.readRemote([{ kinds: [9], since, limit: 500, ...filter }], { priority: "background" });
-      return Array.isArray(batch) ? batch.filter((event) => event && event.id && event.kind === 9) : [];
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          if (controller) controller.abort();
+          reject(new Error("a Buzz read took over 30 s"));
+        }, 30000);
+      });
+      try {
+        const batch = await Promise.race([
+          session.readRemote([{ kinds: [9], since, limit: 500, ...filter }], {
+            priority: "background",
+            ...(controller ? { signal: controller.signal } : {}),
+          }),
+          timeout,
+        ]);
+        if (!Array.isArray(batch)) throw new Error("a Buzz read returned no list");
+        return batch.filter((event) => event && event.id && event.kind === 9);
+      } finally {
+        clearTimeout(timer);
+      }
     };
     const events = new Map();
     for (const event of await read({ authors: [viewer] })) events.set(event.id, event);
