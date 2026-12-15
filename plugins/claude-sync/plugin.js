@@ -74,16 +74,20 @@ Use these sections in order:
 Every item is one line starting "- ". A new item goes on with the id of the one log message it comes from and
 ": " ("- 0a1b2c3d4e5f: I asked ..."); an item already in the memory keeps the date and channel it starts with. A
 section with nothing in it stays empty (no placeholder line). Keep what helps future work. Drop chatter, greetings, thanks, acknowledgements and anything
-resolved or older than 14 days unless still open. Attribute other people's points to them ("Jim said ...").
+resolved or older than 14 days unless still open; a rule, the answer to an approval or a request about access, and a
+setting reported as switched are never dropped for being resolved. Attribute other people's points to them ("Jim
+said ...").
 
 Rules never go in Decisions, Preferences, Open asks or Live context, not even as part of a line. A rule says who
 may, must or should do something, or who handles or owns a kind of work (even when a wiki or document says it); how
 something is approved, counted, reported or filed; or what a word means. The answer to an approval or a request about
 access (a person's access to a system, channel or repo; an agent's scopes, keys or apps) is a rule too, even when a
-line reports it as answered or closed on a day. A line that reports approvals answered or closed keeps only their
-numbers, whether each was done, dropped or not needed, and "(see For Nexus OS)", never what an item was about or its
-commit or deployment ("Approvals 6 and 10 done, 11 not needed (see For Nexus OS)"); what an answer says anyone may do,
-or how a tool or agent now works, moves there. So does a setting or access reported as something switched on or off,
+line reports it as answered or closed on a day. Each answered approval gets its own line there, stating what is now
+so, a refused, dropped or not-needed one too. A line that reports approvals answered or closed keeps only their
+numbers, each with the log's word for its outcome (done, refused, dropped, not needed), and "(see For Nexus OS)",
+never what an item was about or its commit or deployment ("Approvals 6 and 10 done, 11 not needed (see For Nexus
+OS)"), and names only numbers that have their own line there; what an answer says anyone may do, or how a tool or
+agent now works, moves there. So does a setting or access reported as something switched on or off,
 enabled, disabled, granted, refused or removed: it goes there as what is now so, and the other line keeps only that it
 happened. For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
 (wake lists, edit lists, audiences), whom it serves and what it is for, its schedule, home channel, routes and
@@ -99,7 +103,8 @@ the id of the message that states its rule: the earliest such message, and for a
 set it, never a later reply in which that agent or anyone else works that way or reports it, nor a message that only
 tests or asks for it. A rule already in the memory keeps its date and channel. Rules from different log lines share a
 line only when they state the same setting or step: two lines that do (an agent's wake list in a Proposal and a
-Decide, say, or a rule and a question about what it means) become one, a Decide while it is open. A later change to an
+Decide, say, a rule and a question about what it means, or two lines saying an agent's key or run waits for the same
+sign-in) become one, a Decide while it is open. A later change to an
 agent's settings (paused on another day, say) is a line of its own.
 Every line in that last section is a "- " item. My DM answers go to the company brain only on my yes. Before you answer, read every line
 outside "For Nexus OS (ask me first)" and move any rule you find there; when unsure whether a line, or part of one,
@@ -531,7 +536,9 @@ export function apply(ctx) {
   function addPending(text) {
     if (!pendingKnown) return; // the next rebuild from the log, which holds this text, sets the waiting lines
     if (String(load(MORE, "")) === "1") return;
-    const now = String(load(PENDING, pending)); // another copy of the plugin may have changed it
+    const stored = load(PENDING, null); // another copy of the plugin may have changed it
+    if (stored === null) return void (pendingKnown = false); // handed back to the log, which holds this text
+    const now = String(stored);
     if (bytes(now) + bytes(text) > PENDING_MAX_BYTES) return save(MORE, 1);
     pending = now + text;
     save(PENDING, pending);
@@ -548,7 +555,16 @@ export function apply(ctx) {
       save(CURSOR, last[1]);
       warnOnce("couldn't write ~/.claude/buzz/buzz-log.cursor");
     }
-    pending = String(load(PENDING, pending));
+    const stored = load(PENDING, null);
+    if (stored === null) {
+      // A cut-off append (or another copy) handed the waiting lines back to the log meanwhile: the next sync reads them
+      // back after the cursor just written, and curates them straight away. This page's copy is stale; never save it.
+      pendingKnown = false;
+      curatedAt = 0;
+      save(CURATED, 0);
+      return;
+    }
+    pending = String(stored);
     if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
     else if (last) {
       // Another copy of the plugin changed the waiting lines meanwhile: drop through the block holding the last message.
@@ -581,7 +597,9 @@ export function apply(ctx) {
    * replaces buzz-memory.md and frees those lines. */
   async function curate() {
     if (curating || !pendingKnown) return;
-    pending = String(load(PENDING, pending)); // another copy of the plugin may have changed it
+    const stored = load(PENDING, null); // another copy of the plugin may have changed it
+    if (stored === null) return void (pendingKnown = false); // handed back to the log; the next sync reads it back
+    pending = String(stored);
     if (!pending) return;
     curatedAt = Math.max(curatedAt, Number(load(CURATED, 0)) || 0);
     if (Date.now() - curatedAt < CURATE_EVERY_MS) return;

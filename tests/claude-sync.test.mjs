@@ -257,6 +257,10 @@ test("append and ids commands take a whole piece or id list, memory commands a w
   assert.match(curate[5], /a rule that an agent, a person or a document reports inside such a line still moves/);
   assert.match(curate[6], /starts with the message id, or the date and channel, of the line its rule came from, then "Proposal:" or "Decide:"/);
   assert.match(curate[7], /A Proposal and a Decide about the same rule, or a rule and a question about what it means, are one Decide\./);
+  // Every answered approval has its own line, and a numbers line names only those; one line per sign-in dependency.
+  assert.match(curate[7], /Each answered approval has its own line in that section stating what is now so, a refused, dropped or not-needed one too; a numbers line names only approvals that have one\./);
+  assert.match(curate[7], /Two lines saying an agent's key or run waits for the same sign-in are one\./);
+  assert.match(curate[6], /keeps only their numbers and each one's outcome \(done, refused, dropped, not needed\);/);
   // An answer on an access approval is a rule even when reported as answered, and two rules never share a line.
   assert.match(curate[5], /The answer to an approval or a request about access \(.*\) is a rule too, even when a line reports it as answered or closed\./);
   assert.match(curate[6], /a Decide while it is open, and otherwise never join rules from different log lines\./);
@@ -1003,6 +1007,55 @@ test("a failed cursor write at the hand-back reads nothing back until it is writ
   await run(); // written first, then the rest is read back after it
   assert.deepEqual(fed, ["0000000000b1", "0000000000c1"]);
   assert.equal(store.getItem("nexus.claude-sync.cursor.v1"), "");
+});
+
+test("waiting lines handed back to the log during a curation are not saved again from the page's copy", async (t) => {
+  const store = storage(t);
+  const block = (id, text) => `## x.example · synced x\n\n### #c · thread 1\n- ${id} · #c · Dec 8, 6:00 PM You: ${text}\n\n`;
+  let log = `# Buzz log\n\n${block("0000000000b1", "b")}`;
+  let cursor = "";
+  let open = () => {};
+  const fed = [];
+  const run = (held) =>
+    apply({
+      relay: { snapshot: () => ({ status: "ready", origin: "https://x.example", viewer: me, session: { readRemote: async () => [] } }), subscribe: () => () => {} },
+      host: {
+        runCommand: async (cmd, input) => {
+          if (cmd.startsWith("waiting-")) return `${cursor ? log.slice(log.indexOf("\n\n", log.indexOf(`- ${cursor} `)) + 2) : log}\nok\n`;
+          if (cmd.startsWith("cursor-")) cursor = input.trim();
+          return "ok";
+        },
+        spawn: async (_id, { onStdout }) => {
+          let done;
+          const exited = new Promise((resolve) => { done = resolve; });
+          return {
+            end: async (input) => {
+              if (held) await new Promise((resolve) => { open = resolve; });
+              fed.push(...[...input.split("=== NEW BUZZ LOG LINES ===\n")[1].matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]));
+              onStdout(GOOD);
+              done(0);
+            },
+            kill: () => done(null),
+            exited,
+          };
+        },
+      },
+    });
+  store.setItem(PENDING, block("0000000000b1", "b"));
+  let stop = run(true);
+  for (let n = 0; n < 8; n++) await tick(); // b's curation is under way
+  store.removeItem(PENDING); // a cut-off append hands the waiting lines back to the log, after writing d
+  log += block("0000000000d1", "d");
+  open();
+  for (let n = 0; n < 8; n++) await tick();
+  stop();
+  assert.deepEqual(fed, ["0000000000b1"]);
+  assert.equal(cursor, "0000000000b1");
+  assert.equal(store.getItem(PENDING), null); // not this page's stale copy
+  stop = run(false); // Buzz restarts before the next sync: d is read back from the log after the cursor
+  for (let n = 0; n < 8; n++) await tick();
+  stop();
+  assert.deepEqual(fed, ["0000000000b1", "0000000000d1"]);
 });
 
 test("a memory line citing a log message's id gets that message's date and channel from the log", async (t) => {

@@ -206,7 +206,10 @@ or desk (who may wake, use or edit it, what it is for, its schedule, routes and 
 retries). A rule that an agent, a person or a document reports in a line about what happened moves there too, and so does
 what an answered approval says someone may do or how a tool now works, and a setting or access reported as
 switched on or off, enabled, disabled or granted (the line keeps only that it happened); a line Claude isn't sure
-about moves. A line about answered or closed approvals names each by its number only, not by what it was about.
+about moves. Each answered approval, a refused, dropped or not-needed one too, gets a line there stating what is now
+so, and is not dropped for being resolved; a line about answered or closed approvals names each by its number and
+outcome only, not by what it was about, and only numbers that have such a line. Two lines saying an agent's key or run
+waits for the same sign-in are one.
 Claude starts each new line with the id of the log message it comes from (for a rule, the earliest that states it;
 for an agent's setting, the message that set it, not a later reply that shows it at work), and the plugin writes that
 message's date and channel from the log in its place, so each line names one date and one channel; an id that isn't
@@ -222,7 +225,9 @@ Buzz asks you to allow its commands (appending, listing which message ids the lo
 the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one
 background process (`sh`, which finds `claude` and runs it). A host command must finish within 5 seconds, which a
 Claude call can't, so curation runs as a declared process. Curation needs `sh` (on Windows, Git for Windows' shell,
-which then uses your profile folder as the PowerShell commands do) and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every at sign in Buzz text and in
+which then uses your profile folder as the PowerShell commands do) and a signed-in Claude Code CLI; without them, logging continues. On Windows,
+Git for Windows' default install puts only `Git\cmd` on PATH, not `Git\usr\bin` where `sh.exe` is: add
+`C:\Program Files\Git\usr\bin` to the end of your user PATH and restart Buzz, or the plugin warns "Could not start sh". The plugin writes every at sign in Buzz text and in
 the memory as ＠, so nothing becomes a file import.
 
 In our tests, turning the plugin off and on again under Settings, Plugins didn't start it again in the same Buzz
