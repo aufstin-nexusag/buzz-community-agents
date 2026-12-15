@@ -2,7 +2,7 @@
   "id": "nexus.claude-sync",
   "name": "Buzz to Claude",
   "apiVersion": 1,
-  "description": "Every 10 minutes while Buzz is open, appends what you say in Buzz and the replies in your threads to ~/.claude/buzz/buzz-log.md. Every 3 hours your own Claude Code, with no tools, rewrites ~/.claude/buzz/buzz-memory.md from the new lines, keeping decisions, preferences, open asks and live context. Nothing leaves this computer except that Claude Code call on your own Claude account.",
+  "description": "Every 10 minutes, appends what you say in Buzz and the replies in your threads to ~/.claude/buzz/buzz-log.md. Every 3 hours your own Claude Code, with no tools, updates buzz-memory.md from it. Only that Claude Code call leaves this computer.",
   "host": {
     "commands": [
       {
