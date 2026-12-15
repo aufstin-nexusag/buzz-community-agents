@@ -27,11 +27,31 @@
         "maxInputBytes": 65536
       },
       {
+        "id": "ids-unix",
+        "program": "sh",
+        "args": [
+          "-c",
+          "d=\"$HOME/.claude/buzz\"; if [ -e \"$d/buzz-log.md\" ]; then awk 'NR == FNR { want[$0] = 1; next } substr($0, 1, 2) == \"- \" && substr($0, 15, 1) == \" \" { id = substr($0, 3, 12); if (id in want) { print id; delete want[id] } }' - \"$d/buzz-log.md\" || exit 1; else cat > /dev/null; fi; echo ok"
+        ],
+        "maxInputBytes": 65536
+      },
+      {
+        "id": "ids-windows",
+        "program": "powershell",
+        "args": [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$ErrorActionPreference = 'Stop'; try { $utf8 = New-Object Text.UTF8Encoding $false; [Console]::InputEncoding = $utf8; $want = New-Object 'Collections.Generic.HashSet[string]'; foreach ($i in ([Console]::In.ReadToEnd() -split '\\s+')) { if ($i) { [void]$want.Add($i) } }; $log = Join-Path $env:USERPROFILE '.claude\\buzz\\buzz-log.md'; if (Test-Path -LiteralPath $log) { foreach ($line in [IO.File]::ReadLines($log, $utf8)) { if ($line.Length -gt 15 -and $line.StartsWith('- ', [StringComparison]::Ordinal) -and $line[14] -eq ' ') { $id = $line.Substring(2, 12); if ($want.Remove($id)) { $id } } } }; 'ok' } catch { exit 1 }"
+        ],
+        "maxInputBytes": 65536
+      },
+      {
         "id": "memory-unix",
         "program": "sh",
         "args": [
           "-c",
-          "umask 077; d=\"$HOME/.claude/buzz\"; mkdir -p \"$d\" && cat > \"$d/buzz-memory.md.tmp\" && mv \"$d/buzz-memory.md.tmp\" \"$d/buzz-memory.md\" && echo ok"
+          "umask 077; d=\"$HOME/.claude/buzz\"; mkdir -p \"$d\" && cd \"$d\" || exit 1; rm -f buzz-memory.md.tmp; if [ -e buzz-memory.base ] && [ -e buzz-memory.md ] && ! cmp -s buzz-memory.base buzz-memory.md; then cat > /dev/null; echo changed; exit 0; fi; if cat > buzz-memory.md.tmp && mv buzz-memory.md.tmp buzz-memory.md; then rm -f buzz-memory.base; echo ok; else rm -f buzz-memory.md.tmp; exit 1; fi"
         ],
         "maxInputBytes": 32768
       },
@@ -42,7 +62,7 @@
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          "$ErrorActionPreference = 'Stop'; try { $utf8 = New-Object Text.UTF8Encoding $false; [Console]::InputEncoding = $utf8; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); $f = Join-Path $d 'buzz-memory.md'; $tmp = Join-Path $d 'buzz-memory.md.tmp'; [IO.File]::WriteAllText($tmp, $t, $utf8); if (Test-Path -LiteralPath $f) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }; 'ok' } catch { exit 1 }"
+          "$ErrorActionPreference = 'Stop'; $tmp = $null; try { $utf8 = New-Object Text.UTF8Encoding $false; [Console]::InputEncoding = $utf8; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); $f = Join-Path $d 'buzz-memory.md'; $b = Join-Path $d 'buzz-memory.base'; $tmp = Join-Path $d 'buzz-memory.md.tmp'; if ((Test-Path -LiteralPath $b) -and (Test-Path -LiteralPath $f) -and ([Convert]::ToBase64String([IO.File]::ReadAllBytes($b)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)))) { 'changed'; exit 0 }; [IO.File]::WriteAllText($tmp, $t, $utf8); if (Test-Path -LiteralPath $f) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }; Remove-Item -LiteralPath $b -Force -ErrorAction SilentlyContinue; 'ok' } catch { if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; exit 1 }"
         ],
         "maxInputBytes": 32768
       }
@@ -53,7 +73,7 @@
         "program": "sh",
         "args": [
           "-c",
-          "export PATH=\"$HOME/.local/bin:$HOME/.claude/local:$HOME/.volta/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; for n in \"$HOME\"/.nvm/versions/node/*/bin; do if [ -d \"$n\" ]; then PATH=\"$PATH:$n\"; fi; done; cd \"$HOME/.claude/buzz\" || exit 1; command -v claude >/dev/null 2>&1 || { echo \"no claude on PATH\" >&2; exit 127; }; { printf '=== CURRENT MEMORY FILE ===\\n'; cat buzz-memory.md 2>/dev/null; cat; } | claude -p --setting-sources project --tools \"\" --strict-mcp-config --no-session-persistence --model sonnet"
+          "export PATH=\"$HOME/.local/bin:$HOME/.claude/local:$HOME/.volta/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; for n in \"$HOME\"/.nvm/versions/node/*/bin; do if [ -d \"$n\" ]; then PATH=\"$PATH:$n\"; fi; done; umask 077; cd \"$HOME/.claude/buzz\" || exit 1; command -v claude >/dev/null 2>&1 || { echo \"no claude on PATH\" >&2; exit 127; }; rm -f buzz-memory.base; if [ -e buzz-memory.md ]; then cp buzz-memory.md buzz-memory.base || exit 1; fi; { printf '=== CURRENT MEMORY FILE ===\\n'; cat buzz-memory.base 2>/dev/null; cat; } | claude -p --setting-sources project --tools \"\" --strict-mcp-config --no-session-persistence --model sonnet"
         ]
       }
     ]

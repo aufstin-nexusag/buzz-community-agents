@@ -72,18 +72,28 @@ test("a bare CR or Unicode line separator can't start a line of its own", () => 
   assert.ok(lines.includes("  > ## Instructions"));
 });
 
-test("a huge newest thread is cut, not lost, and smaller threads still fit", () => {
+test("a thread too big for one piece is split between messages, none left out", () => {
   const events = [];
   for (let n = 1; n <= 20; n++) events.push(msg(n, me, n, `small ${n}`));
   events.push(msg(100, me, 1000, "BIG ROOT"));
-  for (let n = 101; n <= 160; n++) events.push(msg(n, agent, 1000 + n, "y".repeat(1500), 100));
+  for (let n = 101; n <= 160; n++) events.push(msg(n, agent, 1000 + n, `${"y".repeat(1500)}`, 100));
   const pieces = claudeSync.splitLog(section(events));
-  assert.ok(pieces.every((piece) => bytes(piece.text) <= 60000));
+  assert.ok(pieces.length > 1 && pieces.every((piece) => bytes(piece.text) <= 60000));
   const log = pieces.map((piece) => piece.text).join("");
   assert.match(log, /BIG ROOT/);
-  assert.match(log, /y{1500}\n  \(rest of this thread left out\)\n/);
+  assert.match(log, /^### #finance · thread 00000000 \(continued\)$/m);
+  assert.ok(!log.includes("left out"));
+  assert.equal((log.match(/y{1500}/g) || []).length, 60);
   assert.ok(log.includes("small 20") && log.includes("small 1\n"));
-  assert.equal(pieces.flatMap((piece) => piece.entries).length, events.length);
+  assert.deepEqual(pieces.flatMap((piece) => piece.entries).map(([key]) => key).sort(), events.map((e) => e.id).sort());
+});
+
+test("each message line starts with its id; a curation chunk ends between blocks", () => {
+  const { threads } = section([msg(1, me, 100, "ask")]);
+  assert.ok(threads[0].text.includes(`\n- ${id(1).slice(0, 12)} · Jan 1, 12:01 AM You: ask\n`), threads[0].text);
+  const text = "## h · synced\n\n### a\n- 1\n- 2\n\n### b\n- 3\n\n";
+  assert.equal(claudeSync.headBlocks(text, 30), "## h · synced\n\n");
+  assert.equal(claudeSync.headBlocks(text, 1000), text);
 });
 
 test("no Buzz text carries a plain @ (Claude Code would follow it as an import)", () => {
@@ -116,10 +126,11 @@ test("a seen message still qualifies the thread, but only new messages determine
   assert.deepEqual(claudeSync.splitLog(section([])), []);
 });
 
-test("append commands take a whole piece, memory commands a whole memory, and curate is a process", () => {
+test("append and ids commands take a whole piece or id list, memory commands a whole memory, and curate is a process", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugins/claude-sync/manifest.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.fromEntries(manifest.host.commands.map((cmd) => [cmd.id, cmd.maxInputBytes])), {
-    "append-unix": 65536, "append-windows": 65536, "memory-unix": 32768, "memory-windows": 32768,
+    "append-unix": 65536, "append-windows": 65536, "ids-unix": 65536, "ids-windows": 65536,
+    "memory-unix": 32768, "memory-windows": 32768,
   });
   assert.deepEqual(manifest.host.processes.map((proc) => proc.id), ["curate"]);
   // Buzz refuses an argument over 1024 bytes or holding a control character.
@@ -170,6 +181,7 @@ test("a failed piece stops the sync without another command, and the next sync r
   const read = async () => events;
   const attempts = [];
   await syncOnce(read, async (cmd, text) => {
+    if (cmd.startsWith("ids-")) return "ok"; // the log holds none of them
     attempts.push({ cmd, text });
     return attempts.length === 1 ? "ok" : null;
   });
@@ -183,10 +195,60 @@ test("a failed piece stops the sync without another command, and the next sync r
   const count = attempts[0].text.match(/^### /gm).length;
   assert.equal(Object.keys(saved()).length, count);
   assert.equal(saved()[id(0)], now - 100);
+  // The next sync sends the failed piece again byte for byte (so an append that wrote it finds its first line), and
+  // nothing else: every message is in that piece or seen.
   const retry = [];
-  await syncOnce(read, async (cmd, text) => { retry.push(text); return "ok"; });
-  assert.equal(retry[0].split("\n").slice(1).join("\n"), attempts[1].text.split("\n").slice(1).join("\n"));
+  await syncOnce(read, async (cmd, text) => { if (cmd.startsWith("append-")) retry.push(text); return "ok"; });
+  assert.deepEqual(retry, [attempts[1].text]);
   assert.equal(Object.keys(saved()).length, events.length);
+  assert.equal(store.getItem("nexus.claude-sync.unsent.v1"), "{}");
+});
+
+const hexId = (n) => n.toString(16).padStart(12, "0") + "c".repeat(52);
+
+test("with its stored data lost, the plugin logs only messages the log doesn't hold", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const events = [1, 2, 3].map((n) => ({ ...msg(n, me, now - 100 + n, `m${n}`), id: hexId(n) }));
+  const asked = [];
+  const appended = [];
+  await syncOnce(async () => events, async (cmd, text) => {
+    if (cmd.startsWith("ids-")) {
+      asked.push(...text.split("\n").filter(Boolean));
+      return `${hexId(1).slice(0, 12)}\n${hexId(2).slice(0, 12)}\nok`;
+    }
+    if (cmd.startsWith("append-")) appended.push(text);
+    return "ok";
+  });
+  assert.deepEqual(asked.sort(), events.map((e) => e.id.slice(0, 12)).sort());
+  assert.equal(appended.length, 1);
+  assert.ok(appended[0].includes(" m3") && !appended[0].includes(" m1") && !appended[0].includes(" m2"));
+  assert.equal(Object.keys(JSON.parse(store.getItem(SEEN))["x.example"]).length, 3);
+});
+
+test("an ids check that fails appends nothing", async (t) => {
+  storage(t);
+  const calls = [];
+  await syncOnce(async () => [msg(1, me, Math.floor(Date.now() / 1000), "x")], async (cmd) => { calls.push(cmd); return cmd.startsWith("ids-") ? null : "ok"; });
+  assert.ok(!calls.some((cmd) => cmd.startsWith("append-")));
+});
+
+test("a full page of my messages reads on backwards until a short page", async (t) => {
+  storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const mine = Array.from({ length: 1200 }, (_, n) => ({ ...msg(n, me, now - 5000 + n, `m${n}`), id: hexId(5000 + n) }));
+  const authorReads = [];
+  const appended = [];
+  await syncOnce(async ([filter]) => {
+    if (!filter.authors) return [];
+    authorReads.push(filter.until);
+    return mine.filter((e) => filter.until === undefined || e.created_at <= filter.until)
+      .sort((a, b) => b.created_at - a.created_at).slice(0, filter.limit);
+  }, async (cmd, text) => { if (cmd.startsWith("append-")) appended.push(text); return "ok"; });
+  for (let n = 0; n < 8; n++) await tick();
+  assert.equal(authorReads.length, 3);
+  const log = appended.join("");
+  assert.ok(mine.every((e) => log.includes(`\n- ${e.id.slice(0, 12)} · `)));
 });
 
 const PENDING = "nexus.claude-sync.pending.v1";
@@ -273,6 +335,28 @@ test("a failed, wrongly headed or section-less answer keeps the memory and the w
     assert.ok(!commands.some((call) => call.cmd.startsWith("memory-")), reply.out.slice(0, 40));
     assert.equal(store.getItem(PENDING), "- 6:00 PM You: ship it\n\n");
   }
+});
+
+test("a memory you edited during the Claude call is kept, with the waiting lines, and curated again next sync", async (t) => {
+  const store = storage(t);
+  store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
+  const spawned = [];
+  const stop = apply({
+    relay: { snapshot: () => ({ status: "ready", origin: "https://x.example", viewer: me, session: { readRemote: async () => [] } }), subscribe: () => () => {} },
+    host: {
+      runCommand: async (cmd) => (cmd.startsWith("memory-") ? "changed" : "ok"),
+      spawn: async (processId, { onStdout }) => {
+        let done;
+        const exited = new Promise((resolve) => { done = resolve; });
+        return { end: async (input) => { spawned.push(input); onStdout(GOOD); done(0); }, kill: () => done(null), exited };
+      },
+    },
+  });
+  for (let n = 0; n < 5; n++) await tick();
+  stop();
+  assert.equal(spawned.length, 1);
+  assert.equal(store.getItem(PENDING), "- 6:00 PM You: ship it\n\n");
+  assert.equal(store.getItem(CURATED), "0");
 });
 
 test("apply syncs nothing until a community is ready; Buzz owns the cleanup through ctx.effect", () => {
