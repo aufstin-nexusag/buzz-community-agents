@@ -153,18 +153,23 @@ own edits to it stay) and up to 150,000 bytes of the lines appended since the la
 file's heading and all five sections in order, nothing but list items after the last one, stays under 20 KB, and the
 file still matches the copy Claude was given (`buzz-memory.base`, the memory as the last curation read it); if you
 edited it meanwhile, your edit stays and the next sync curates again from it. That checks the file's shape, not
-its content: the prompt tells Claude to treat the log as data. A failed or unusable answer keeps the memory and the
-waiting lines for the next try. After each curation, `buzz-log.cursor` names the last message it covered; if Buzz
+its content: the prompt tells Claude to treat the log as data. One code fence around the whole answer is removed
+first. A failed or unusable answer keeps the memory and the waiting lines for the next try, and each try after an
+unusable answer takes half as many lines (down to an eighth), so one hard stretch of the log can't stop the memory. After each curation, `buzz-log.cursor` names the last message it covered; if Buzz
 loses the plugin's stored data, the waiting lines are read back from the log after that message. At most 400,000
 bytes of lines wait for curation: past that, the oldest wait in the log only.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
 so a piece whose append missed Buzz's deadline isn't written twice. If the log has a piece's heading but not its
-last line (an append cut off while writing), its messages stay unlogged in the plugin's records and the next sync
-appends the ones the log lacks. The memory keeps decisions, preferences, open asks and live context. Rules (who may
-wake or use an agent, its schedule, routes and hand-offs, how an agent or desk answers or reports, company
-definitions and policies) appear only as proposals for your approval. Only that Claude Code call, on your own account, sends this content off your computer.
+last lines (an append cut off while writing), its messages stay unlogged in the plugin's records and the next sync
+appends the ones the log lacks; a message cut off in the middle of its first line stays cut short. A log that doesn't
+end in a line break gets one before the next piece. A command Buzz kills can leave `.piece.tmp`, `.waiting.tmp` or
+`buzz-memory.md.tmp` in `~/.claude/buzz` until its next run, which removes or replaces it. The memory keeps decisions, preferences, open asks and live context. Rules appear only as
+proposals for your approval: who may, must or should do something, how things are approved, counted, reported or
+filed, what a word means, and every setting or way of working of an agent or desk (who may wake, use or edit it,
+whom it serves, its schedule, routes and hand-offs, how it answers or retries). What an agent did or found on a
+given day is a fact and stays in live context. Only that Claude Code call, on your own account, sends this content off your computer.
 
 Buzz asks you to allow its commands (appending, listing which message ids the log holds, writing the memory and
 the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one

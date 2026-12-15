@@ -60,19 +60,20 @@ Every item is one line starting "- ", with its date and channel; a section with 
 placeholder line). Keep what helps future work. Drop chatter, greetings, thanks, acknowledgements and anything
 resolved or older than 14 days unless still open. Attribute other people's points to them ("Jim said ...").
 
-Rules never go in Decisions, Preferences, Open asks or Live context, not even as part of a line. A rule is anything
-about how the company or its agents and desks work: who may wake, use or approve an agent; wake lists, audiences,
-record sets, schedules, home channels, routes and hand-offs; and how an agent or desk answers, reports, files or
-formats things (for example "answers give one line with the source", "look-only asks return a count"). That holds
-even when it is my own preference or my decision about an agent. A Decisions line about an agent says only "I
-created <agent>" or "I changed <agent>'s instructions", and nothing about what changed: no lanes, hand-offs, routes,
-audiences, schedules or wake rights. Preferences hold only how I like to work myself. Before you answer, read each
-line outside "For Nexus OS (ask me first)": if it says what an agent or desk does, whom it serves, who may use it or
-where work goes, take that part out and make it a proposal. Put each rule, once, as a one-line proposal under "For Nexus OS (ask me first)", for me to approve before
-anyone files it in Nexus OS with propose_context_change; definitions and policies go there too. My DM answers go to
-the company brain only on my yes. Never write a plain @ (write ＠). Keep the file under 12,000 characters. If
-nothing new matters, return the current file unchanged, but move any rule you find in the other sections to
-"For Nexus OS (ask me first)".`;
+Rules never go in Decisions, Preferences, Open asks or Live context, not even as part of a line. A rule says who
+may, must or should do something; how something is approved, counted, reported or filed; or what a word means. For
+an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
+(wake lists, edit lists, audiences), whom it serves and what it is for, its schedule, home channel, routes and
+hand-offs, and how it answers, formats, retries or handles errors. That holds even when it is my own preference or
+my decision about an agent, and when someone only reports it. A Decisions line about an agent says only "I created
+<agent>" or "I changed <agent>'s instructions" and ends at the agent's name. Preferences hold only how I like to work
+myself, never how an agent or a tool works. An open ask about a rule says only what is undecided and "(see For
+Nexus OS)". Facts about what happened are not rules and stay where they belong: what an agent did, found or answered
+in a given run, and on which day, is Live context. Put each rule once, as a one-line proposal under "For Nexus OS
+(ask me first)", for me to approve before anyone files it in Nexus OS with propose_context_change; definitions and
+policies go there too. My DM answers go to the company brain only on my yes. Before you answer, read every line
+outside "For Nexus OS (ask me first)" and move any rule you find there. Never write a plain @ (write ＠). Keep the
+file under 12,000 characters. If nothing new matters, return the current file, with any rule moved.`;
 
 const HEX = /^[0-9a-f]{64}$/;
 const bytes = (text) => new TextEncoder().encode(text).length;
@@ -227,7 +228,11 @@ function headBlocks(text, limit) {
  * one, and it fits MEMORY_MAX_BYTES. This checks the shape only: an answer that keeps the shape is written, so what
  * reaches the memory depends on the prompt and on Claude treating the log as data. */
 function memoryFrom(answer) {
-  const text = safe(String(answer || "").replace(/\r\n?/g, "\n").trim());
+  let raw = String(answer || "").replace(/\r\n?/g, "\n").trim();
+  // One code fence around the whole answer is a common wrapper, not content.
+  const fenced = raw.match(/^```[a-z]*\n([\s\S]*)\n```$/);
+  if (fenced) raw = fenced[1].trim();
+  const text = safe(raw);
   const lines = text.split("\n");
   if (lines[0] !== MEMORY_TITLE || bytes(text) + 1 > MEMORY_MAX_BYTES) return null;
   let at = 0;
@@ -263,6 +268,7 @@ export function apply(ctx) {
   const EVERY_MS = 10 * 60 * 1000;
   const SEEN = "nexus.claude-sync.seen.v1"; // host -> event id -> created_at (seconds)
   const CURATED = "nexus.claude-sync.curated.v1"; // last attempt (milliseconds), shared across communities
+  const FAILS = "nexus.claude-sync.fails.v1"; // curations in a row whose answer wasn't usable
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
   const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
   const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
@@ -428,8 +434,15 @@ export function apply(ctx) {
     curating = true;
     curatedAt = Date.now();
     save(CURATED, curatedAt);
-    // Pieces are under 60 KB, so a whole block always fits; the fallback only guards against a stuck cursor.
-    const chunk = headBlocks(pending, CURATE_INPUT_BYTES) || pending;
+    // After unusable answers the next tries take a half, then a quarter, then an eighth of the usual helping, so one
+    // hard chunk can't stop the memory for good. Pieces are under 60 KB, so a whole block always fits; the fallback
+    // only guards against a stuck cursor.
+    const fails = Math.min(3, Number(load(FAILS, 0)) || 0);
+    const chunk = headBlocks(pending, CURATE_INPUT_BYTES / 2 ** fails) || headBlocks(pending, CURATE_INPUT_BYTES) || pending;
+    const failed = (text) => {
+      save(FAILS, fails + 1);
+      warnOnce(text);
+    };
     let out = "";
     let err = "";
     let proc = null;
@@ -448,7 +461,7 @@ export function apply(ctx) {
       await proc.end(`\n=== NOTE ===\n${CURATE_PROMPT}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
       const code = await proc.exited;
       const next = code === 0 ? memoryFrom(out) : null;
-      if (!next) return warnOnce(`curation gave no usable memory (exit ${code}${err.trim() ? `: ${err.trim().slice(-300)}` : ""})`);
+      if (!next) return failed(`curation gave no usable memory (exit ${code}${err.trim() ? `: ${err.trim().slice(-300)}` : ""})`);
       const wrote = (await runOut("memory", next)) ?? "";
       if (/\bchanged\b/.test(wrote)) {
         // buzz-memory.md changed while Claude worked (you edited it): keep your edit and the lines, and curate again
@@ -458,6 +471,7 @@ export function apply(ctx) {
         return undefined;
       }
       if (!/\bok\b/.test(wrote)) return warnOnce("couldn't write ~/.claude/buzz/buzz-memory.md");
+      save(FAILS, 0);
       // The last message in the chunk marks where curation got to, so lost storage can rebuild what still waits.
       const last = [...chunk.matchAll(/^- ([0-9a-f]{12}) /gm)].pop();
       if (last && !(await run("cursor", last[1]))) warnOnce("couldn't write ~/.claude/buzz/buzz-log.cursor");

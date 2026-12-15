@@ -440,6 +440,31 @@ test("a failed, wrongly headed or section-less answer keeps the memory and the w
   }
 });
 
+test("an answer wrapped in one code fence is written without the fence", () => {
+  assert.equal(claudeSync.memoryFrom("```markdown\n" + GOOD + "\n```"), claudeSync.memoryFrom(GOOD));
+});
+
+test("after unusable answers each try takes half the lines, down to an eighth; a good answer resets it", async (t) => {
+  const store = storage(t);
+  const block = (n) => `### #a · thread ${n}\n- ${String(n).padStart(12, "0")} · x You: ${"z".repeat(9000)}\n\n`;
+  const pending = Array.from({ length: 40 }, (_, n) => block(n)).join("");
+  const sizes = [];
+  const once = async (out) => {
+    store.setItem(PENDING, pending);
+    store.setItem(CURATED, "0");
+    await syncWithCurator(async () => [], (input) => {
+      sizes.push(bytes(input.slice(input.indexOf("=== NEW BUZZ LOG LINES ==="))));
+      return { out, code: 0 };
+    });
+  };
+  for (let n = 0; n < 5; n++) await once("not a memory");
+  const kb = sizes.map((size) => Math.round(size / 1000));
+  assert.ok(kb[0] > 140 && kb[0] <= 150, String(kb));
+  assert.ok(kb[1] <= 75 && kb[2] <= 38 && kb[3] <= 19 && kb[4] === kb[3], String(kb));
+  await once(GOOD);
+  assert.equal(store.getItem("nexus.claude-sync.fails.v1"), "0");
+});
+
 test("a memory you edited during the Claude call is kept, with the waiting lines, and curated again next sync", async (t) => {
   const store = storage(t);
   store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
