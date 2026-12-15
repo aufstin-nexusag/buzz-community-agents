@@ -1,6 +1,6 @@
 # Buzz community plugins
 
-Four [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each one is plain JavaScript with no
+Five [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each one is plain JavaScript with no
 build, no server and no network access of its own: it reads Buzz's own community session, so none needs a sign-in or
 an outside account. Install the ones you want; Buzz installs plugins per desktop app and they start switched off, so
 turn each on in Manage plugins after installing.
@@ -11,6 +11,7 @@ turn each on in Manage plugins after installing.
 | How agents work | `plugins/how-agents-work` | The canvas of the #agents channel |
 | Team roadmap | `plugins/team-roadmap` | The canvas of the #roadmap channel (and saves cards there) |
 | Reviews | `plugins/reviews` | The canvas of the #reviews channel (and saves decisions there) |
+| Buzz to Claude | `plugins/claude-sync` | Your own messages and their threads (and writes them to a file for your Claude) |
 
 ## Agents in this community
 
@@ -130,9 +131,29 @@ Read the canvas again: the record's `status` is `open`, `approved` or `changes`,
 person's public key in hex), `at` (Unix seconds) and `comment`. A decision doesn't wake the agent: it reads it on its
 next run, or the person says so in the agent's thread.
 
+## Buzz to Claude
+
+What you say in Buzz doesn't reach your own Claude. This plugin runs inside your Buzz, signed in as you, so it needs
+no key or pairing. Every 10 minutes while Buzz is open, and each time you open a community, it writes your messages
+from the last 7 days, and the replies in those threads, to `.claude/buzz/buzz.md` in your home folder. Each community
+you open gets its own section. The file is rewritten whole each time and kept under about 180 KB. Nothing leaves your
+computer.
+
+It is the one plugin here that runs a command: `sh` on a Mac or Linux, PowerShell on Windows. The command only writes
+that file, so Buzz asks you to allow it when you install. To have Claude Code read the file, add this line to
+`~/.claude/CLAUDE.md`:
+
+```
+@~/.claude/buzz/buzz.md
+```
+
+Install link:
+
+`buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Fclaude-sync`
+
 ## Tests
 
-`node --test tests/reviews.test.mjs` checks the Reviews canvas format and its decisions.
+`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads and file cap.
 
 ## Installing without a link
 

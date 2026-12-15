@@ -1,0 +1,28 @@
+{
+  "id": "nexus.claude-sync",
+  "name": "Buzz to Claude",
+  "apiVersion": 1,
+  "description": "Keeps your own Claude up to date with what you say in Buzz. Every 10 minutes, while Buzz is open, it writes your messages from the last 7 days, and the replies in those threads, to .claude/buzz/buzz.md in your home folder, for Claude Code to read. Nothing leaves this computer.",
+  "host": {
+    "commands": [
+      {
+        "id": "write-unix",
+        "program": "sh",
+        "args": [
+          "-c",
+          "d=\"$HOME/.claude/buzz\"; mkdir -p \"$d\" && cat > \"$d/buzz.md.tmp\" && mv \"$d/buzz.md.tmp\" \"$d/buzz.md\" && echo ok"
+        ]
+      },
+      {
+        "id": "write-windows",
+        "program": "powershell",
+        "args": [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "[Console]::InputEncoding = New-Object Text.UTF8Encoding $false; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); [IO.File]::WriteAllText((Join-Path $d 'buzz.md'), $t, (New-Object Text.UTF8Encoding $false)); 'ok'"
+        ]
+      }
+    ]
+  }
+}
