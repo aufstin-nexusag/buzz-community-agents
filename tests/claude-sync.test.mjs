@@ -177,3 +177,25 @@ test("apply syncs nothing until a community is ready; Buzz owns the cleanup thro
   assert.equal(subscribed, 2);
   cleanup();
 });
+
+test("opening another community during a sync syncs it right after", async () => {
+  let origin = "https://a.example";
+  let sub;
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const hosts = [];
+  const stop = apply({
+    relay: {
+      snapshot: () => ({ status: "ready", origin, viewer: me, session: { readRemote: async () => { if (origin.includes("a.")) await gate; return []; } } }),
+      subscribe: (fn) => { sub = fn; return () => {}; },
+    },
+    host: { runCommand: async (id, text) => { hosts.push(...[...text.matchAll(/^## (\S+)$/gm)].map((m) => m[1])); return "ok"; } },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  origin = "https://b.example";
+  sub();
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+  stop();
+  assert.ok(hosts.includes("b.example"), `written: ${hosts.join(", ")}`);
+});

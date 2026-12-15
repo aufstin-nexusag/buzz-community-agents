@@ -18,7 +18,7 @@ const MAX_BYTES = 60000;
 const HEX = /^[0-9a-f]{64}$/;
 const bytes = (text) => new TextEncoder().encode(text).length;
 const LINE_BREAK = /\r\n|[\r\n\u000b\u000c\u0085\u2028\u2029]/;
-const oneLine = (text) => String(text || "").replace(/[\s\u0085]+/g, " ").trim();
+const oneLine = (text) => String(text || "").replace(/[\s\u0000-\u001f\u007f\u0085]+/g, " ").trim();
 // Claude Code follows @path imports in a file CLAUDE.md imports, so no Buzz text may carry a plain @.
 const safe = (text) => String(text).replace(/@/g, "\uff20");
 
@@ -221,12 +221,20 @@ export function apply(ctx) {
     await write(renderFile(sections, now));
   }
 
+  let again = false; // a kick during a sync (say, a community switch) runs one more sync after it
   const kick = () => {
-    if (running) return;
+    if (running) {
+      again = true;
+      return;
+    }
     running = sync()
       .catch((reason) => console.warn("[claude-sync]", reason && reason.message ? reason.message : reason))
       .finally(() => {
         running = null;
+        if (again) {
+          again = false;
+          kick();
+        }
       });
   };
   const start = () => {
