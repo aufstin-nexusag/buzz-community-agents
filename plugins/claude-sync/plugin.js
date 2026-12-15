@@ -14,7 +14,8 @@
 // it. That answer, or the first when it isn't usable, replaces buzz-memory.md
 // if it has the file's heading and sections and you didn't edit the file
 // meanwhile. buzz-log.cursor names the last curated message, so lost storage
-// can rebuild the waiting lines from the log. A host command must
+// can rebuild the waiting lines from the log, and lines past the 400,000-byte
+// cap are read back from it once the earlier ones are curated. A host command must
 // finish within 5 s and Buzz ends everything it started, so the Claude call
 // runs as a declared process instead. Only the memory belongs in
 // ~/.claude/CLAUDE.md:
@@ -28,11 +29,14 @@ const DAYS = 7;
 const ROOT_DAYS = 30; // a reply today in a thread you last wrote in up to this long ago is still logged
 const LOCK_MS = 5 * 60 * 1000; // one sync at a time across copies of the plugin (an update mid-sync, two windows); a
 // running sync renews it at every read and command, so only a copy that died mid-sync leaves it, for at most this long
-const MAX_TEXT = 8000; // characters of one message; longer ones are cut with "…" (at most 24 KB, so one fits a piece)
+// Characters (code points) of one message; longer ones are cut with "…" (with line prefixes about 40 KB at most, so
+// one fits a piece).
+const MAX_TEXT = 8000;
 const APPEND_BYTES = 60000; // Leave room under the manifest commands' 65536-byte input limit.
 const CURATE_EVERY_MS = 3 * 60 * 60 * 1000;
 const CURATE_INPUT_BYTES = 150000; // new log lines per curation; the rest waits for the next one
-const PENDING_MAX_BYTES = 400000; // uncurated lines kept for curation; the log file keeps everything
+// Uncurated lines kept for curation; past it the rest waits in the log and is read back once these are curated.
+const PENDING_MAX_BYTES = 400000;
 const MEMORY_MAX_BYTES = 20000;
 const CURATE_TIMEOUT_MS = 10 * 60 * 1000;
 // Failed answers in a row before the helping stops halving (an eighth), and the count at which a stretch still
@@ -128,7 +132,11 @@ function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now
       const who = yours ? "You" : `them (${safe(oneLine(nameOf(event.pubkey))).slice(0, 60)}, ${safe(oneLine(event.pubkey)).slice(0, 8)})`;
       // Control characters other than tabs and line breaks go: a NUL makes grep read the log as binary.
       let text = safe(String(event.content || "").replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").trim());
-      if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)} …`;
+      if (text.length > MAX_TEXT) {
+        // Counted in code points, so an emoji is one character and is never cut in half.
+        const chars = Array.from(text);
+        if (chars.length > MAX_TEXT) text = `${chars.slice(0, MAX_TEXT).join("")} …`;
+      }
       // Every line break Markdown honours, so no text can start a line of its own.
       const [first, ...rest] = text.split(LINE_BREAK);
       const more = rest.filter((line) => line.trim()).map((line) => (yours ? `  ${line}` : `  > ${line}`));
@@ -313,6 +321,8 @@ export function apply(ctx) {
   const TRIM = "nexus.claude-sync.trim.v1"; // "1": the last answer was over MEMORY_MAX_BYTES, so shorten the memory next
   const TRIMS = "nexus.claude-sync.trims.v1"; // trim passes tried since a memory was last written
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
+  // "1": buzz-log.md holds lines after the waiting ones (they reached PENDING_MAX_BYTES); read back once those are curated
+  const MORE = "nexus.claude-sync.more.v1";
   const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
   const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
   const SYNCED = "nexus.claude-sync.synced.v1"; // host -> when its last sync appended everything (seconds)
@@ -451,27 +461,27 @@ export function apply(ctx) {
     return true;
   }
 
-  /** The log after the last curated message (buzz-log.cursor), at most its newest 400,000 bytes, from a block start;
-   * the whole log's newest part when no curation has run; null if it couldn't be read. */
+  /** The log after the last curated message (buzz-log.cursor), or the whole log when no curation has run: its oldest
+   * 400,000 bytes, cut after a whole block, and whether more follows ({text, more}); null if it couldn't be read. */
   async function waitingFromLog() {
     const out = await runOut("waiting", "");
     if (out === null) return null;
     const text = out.replace(/\r\n/g, "\n");
     const end = text.lastIndexOf("\nok");
     if (end === -1 || text.slice(end).trim() !== "ok") return null;
-    return fromBlockStart(text.slice(0, end));
+    const body = text.slice(0, end);
+    const more = body.endsWith("\nmore");
+    return { text: fromBlockStart(more ? body.slice(0, -"\nmore".length) : body), more };
   }
 
-  /** Keeps appended text for the next curation; past PENDING_MAX_BYTES the oldest whole blocks go (buzz-log.md keeps
-   * them, and lost storage rebuilds from the log's newest 400,000 bytes after the cursor). */
+  /** Keeps appended text for the next curation. Once the waiting lines would pass PENDING_MAX_BYTES nothing more is
+   * kept here: MORE says the log holds the rest, which is read back from it once these are curated, in order. */
   function addPending(text) {
     if (!pendingKnown) return; // the next rebuild from the log, which holds this text, sets the waiting lines
-    pending = String(load(PENDING, pending)) + text; // another copy of the plugin may have changed it
-    const over = bytes(pending) - PENDING_MAX_BYTES;
-    if (over > 0) {
-      const cut = blockEnds(pending).find(([, size]) => size >= over);
-      pending = cut ? pending.slice(cut[0]) : "";
-    }
+    if (String(load(MORE, "")) === "1") return;
+    const now = String(load(PENDING, pending)); // another copy of the plugin may have changed it
+    if (bytes(now) + bytes(text) > PENDING_MAX_BYTES) return save(MORE, 1);
+    pending = now + text;
     save(PENDING, pending);
   }
 
@@ -484,10 +494,23 @@ export function apply(ctx) {
     pending = String(load(PENDING, pending));
     if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
     else if (last) {
-      // The 400 KB cap cut the front of the waiting lines meanwhile: drop through the block holding the last message.
+      // Another copy of the plugin changed the waiting lines meanwhile: drop through the block holding the last message.
       const at = pending.search(new RegExp(`(^|\\n)- ${last[1]} `));
       const end = at === -1 ? -1 : pending.indexOf("\n\n", at + 1);
       if (at !== -1) pending = end === -1 ? "" : pending.slice(end + 2);
+    }
+    if (!pending && String(load(MORE, "")) === "1") {
+      // The log holds lines after these: the next sync reads them back from it, after the cursor just written.
+      pendingKnown = false;
+      try {
+        localStorage.removeItem(PENDING);
+      } catch {
+        // This page rebuilds them anyway.
+      }
+      save(MORE, 0);
+      curatedAt = 0;
+      save(CURATED, 0);
+      return;
     }
     save(PENDING, pending);
     if (pending) {
@@ -543,6 +566,7 @@ export function apply(ctx) {
     let err = "";
     let proc = null;
     let overflow = false;
+    let timedOut = false;
     let timer;
     try {
       proc = await ctx.host.spawn("curate", {
@@ -557,13 +581,19 @@ export function apply(ctx) {
           err = (err + data).slice(-2000);
         },
       });
-      timer = setTimeout(() => proc.kill(), CURATE_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        timedOut = true;
+        proc.kill();
+      }, CURATE_TIMEOUT_MS);
       const note = trim ? `${CURATE_PROMPT}\n\n${TRIM_NOTE}` : CURATE_PROMPT;
       await proc.end(`\n=== NOTE ===\n${note}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
       const exit = await proc.exited;
-      const code = overflow ? 0 : exit; // killed for its size: an answer, just not a usable one
+      // Killed for time after the curation call's answer and the mark line (the rule-moving call hung): that answer
+      // stands alone, whatever part of the second one arrived.
+      const firstOnly = timedOut && !overflow && answersOf(out).length === 2;
+      const code = overflow || firstOnly ? 0 : exit; // killed for its size: an answer, just not a usable one
       // The rule-moving call's file when it is usable, else the curation call's own.
-      const answers = answersOf(out);
+      const answers = firstOnly ? answersOf(out).slice(1) : answersOf(out);
       const next = code === 0 ? answers.map((answer) => memoryFrom(answer)).find(Boolean) ?? null : null;
       if (!next && code === 0 && !overflow && !trim && trims < TRIM_TRIES && answers.some((answer) => memoryFrom(answer, Infinity))) {
         // Usable but too long: the next sync asks Claude only to shorten the memory, and the try after it takes a
@@ -639,13 +669,18 @@ export function apply(ctx) {
     prune(cutoff);
     const community = (seen[host] ??= {});
     let fromLog = false;
+    // Another copy of the plugin may have handed the waiting lines back to the log.
+    if (load(PENDING, null) === null) pendingKnown = false;
     if (!pendingKnown) {
       // Before anything is appended, so the rebuilt lines and later pieces don't overlap.
       const rebuilt = await waitingFromLog();
       if (rebuilt === null) warnOnce("couldn't read the waiting lines from ~/.claude/buzz/buzz-log.md");
       else {
-        pending = rebuilt;
+        pending = rebuilt.text;
         save(PENDING, pending);
+        // With none read (a log with no blank line in its first 400,000 bytes after the cursor) nothing could be
+        // released to reach the rest, so later pieces are kept as usual.
+        save(MORE, rebuilt.more && pending ? 1 : 0);
         pendingKnown = true;
         fromLog = true;
       }

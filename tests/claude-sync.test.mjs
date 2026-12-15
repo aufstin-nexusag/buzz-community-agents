@@ -111,11 +111,20 @@ test("control characters other than tabs and line breaks are dropped from messag
   assert.ok(threads[0].text.includes("You: abc\td\n"), threads[0].text);
 });
 
-test("a message is logged whole up to 8,000 characters, then cut with an ellipsis", () => {
-  const { threads } = section([msg(1, me, 100, "a".repeat(8000)), msg(2, me, 101, "b".repeat(9000))]);
+test("a message is logged whole up to 8,000 characters (an emoji is one), then cut with an ellipsis", () => {
+  const smile = "\u{1F600}";
+  const { threads } = section([
+    msg(1, me, 100, "a".repeat(8000)), msg(2, me, 101, "b".repeat(9000)),
+    msg(3, me, 102, smile.repeat(5000)), msg(4, me, 103, `${"c".repeat(7999)}${smile}`), msg(5, me, 104, smile.repeat(8001)),
+  ]);
   const text = threads.map((thread) => thread.text).join("");
   assert.ok(text.includes(`You: ${"a".repeat(8000)}\n`));
   assert.ok(text.includes(`You: ${"b".repeat(8000)} …\n`));
+  assert.ok(text.includes(`You: ${smile.repeat(5000)}\n`));
+  assert.ok(text.includes(`You: ${"c".repeat(7999)}${smile}\n`));
+  assert.ok(text.includes(`You: ${smile.repeat(8000)} …\n`));
+  // No half of a character is left.
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text));
 });
 
 test("no Buzz text carries a plain @ (Claude Code would follow it as an import)", () => {
@@ -170,7 +179,15 @@ test("append and ids commands take a whole piece or id list, memory commands a w
   assert.match(script, /ask\(\) \{ claude -p "\$@" --setting-sources "" --tools "" --strict-mcp-config --no-session-persistence; \}/);
   assert.match(script, /\| ask --model sonnet\) \|\| exit 1;/);
   assert.match(script, /ask "\$3 \$4" --model opus\) \|\| s=\$\(printf '%s\\n' "\$o" \| ask "\$3 \$4" --model sonnet\) \|\| s=;/);
-  assert.ok(script.endsWith(`printf '%s\\n%s\\n%s\\n' "$o" "=== buzz-to-claude: rules moved ===" "$s"`));
+  // The curation call's answer and the mark are printed before the rule-moving call starts, so a hung second call
+  // can't take the first answer with it.
+  assert.match(script, /\[ -n "\$o" \] \|\| exit 0; printf '%s\\n%s\\n' "\$o" "=== buzz-to-claude: rules moved ==="; s=\$\(/);
+  assert.ok(script.endsWith(`printf '%s\\n' "$s"`));
+  // The waiting commands give the oldest lines after the cursor, cut after a whole block, and say when more follow.
+  const waitingArgs = (cmdId) => manifest.host.commands.find((c) => c.id === cmdId).args.join(" ");
+  assert.match(waitingArgs("waiting-unix"), /head -c 400000 "\$t" \| LC_ALL=C awk/);
+  assert.match(waitingArgs("waiting-unix"), /then echo more; fi; echo ok$/);
+  assert.match(waitingArgs("waiting-windows"), /if \(\$more\) \{ \$end = 'more' \+ \$nl \+ \$end \}/);
   // Git sh on Windows reads the same profile folder as the PowerShell commands.
   assert.match(curate[3], /^if \[ -n "\$USERPROFILE" \] && command -v cygpath >\/dev\/null 2>&1; then HOME=\$\(cygpath -u "\$USERPROFILE"\); fi;/);
   // An empty answer is an answer (exit 0, nothing printed), so it counts as unusable; only a failed call exits non-zero.
@@ -324,6 +341,78 @@ test("with no stored waiting lines, the first sync takes them from the log after
   });
   assert.equal(calls.filter((cmd) => cmd.startsWith("waiting-")).length, 1);
   assert.equal(store.getItem(PENDING), "## h · synced x · t-2\n\n### #ops · thread 1\n- 0000000000b1 · x You: later\n\n");
+});
+
+test("a backfill over 400,000 bytes is curated whole, in log order, each message once", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const events = Array.from({ length: 120 }, (_, n) => ({ ...msg(n, me, now - 5000 + n, `m${n} ${"q".repeat(4000)}`), id: hexId(n + 1) }));
+  const enc = new TextEncoder();
+  let log = "";
+  let cursor = "";
+  const fed = [];
+  // The waiting commands' contract: the log after the cursor's block, its oldest 400,000 bytes cut after a whole
+  // block, then "more" when the rest is longer.
+  const waiting = () => {
+    let rest = log;
+    if (cursor) {
+      const at = log.search(new RegExp(`(^|\\n)- ${cursor} `));
+      const end = log.indexOf("\n\n", at + 1);
+      rest = end === -1 ? "" : log.slice(end + 2);
+    }
+    if (enc.encode(rest).length <= 400000) return `${rest}\nok\n`;
+    const head = new TextDecoder().decode(enc.encode(rest).slice(0, 400000));
+    return `${head.slice(0, head.lastIndexOf("\n\n") + 2)}\nmore\nok\n`;
+  };
+  let listener;
+  let origin = "https://x.example";
+  const stop = apply({
+    relay: {
+      snapshot: () => ({ status: "ready", origin, viewer: me, session: { readRemote: async ([f]) => (f.authors || f["#e"] ? events : []) } }),
+      subscribe: (fn) => { listener = fn; return () => {}; },
+    },
+    host: {
+      runCommand: async (cmd, input) => {
+        if (cmd.startsWith("ids-")) {
+          const want = new Set(input.split("\n").filter(Boolean));
+          return [...[...log.matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]).filter((x) => want.has(x)), "ok"].join("\n");
+        }
+        if (cmd.startsWith("waiting-")) return waiting();
+        if (cmd.startsWith("append-")) { log += input; return "ok"; }
+        if (cmd.startsWith("cursor-")) cursor = input.trim();
+        return "ok";
+      },
+      spawn: async (processId, { onStdout }) => {
+        let done;
+        const exited = new Promise((resolve) => { done = resolve; });
+        return {
+          end: async (input) => {
+            fed.push(...[...input.split("=== NEW BUZZ LOG LINES ===\n")[1].matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]));
+            onStdout(GOOD);
+            done(0);
+          },
+          kill: () => done(null),
+          exited,
+        };
+      },
+    },
+  });
+  const settle = async () => { for (let n = 0; n < 40; n++) await tick(); };
+  await settle();
+  assert.ok(enc.encode(log).length > 400000);
+  const all = [...log.matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]);
+  // Each sync after the first is a community switch; a drained helping hands the rest back to the log.
+  for (let n = 0; n < 30 && cursor !== all[all.length - 1]; n++) {
+    origin = origin.endsWith("/") ? origin.slice(0, -1) : `${origin}/`;
+    listener();
+    await settle();
+  }
+  stop();
+  assert.equal(all.length, 120);
+  assert.deepEqual(fed, all);
+  assert.equal(cursor, all[all.length - 1]);
+  assert.equal(store.getItem(PENDING), "");
+  assert.equal(store.getItem("nexus.claude-sync.more.v1"), "0");
 });
 
 test("a curation chunk never ends between two parts of one thread, even across a piece heading", () => {
@@ -516,6 +605,40 @@ test("the rule-moving call's file is used when usable, else the curation call's 
     const written = commands.filter((call) => call.cmd.startsWith("memory-"));
     assert.equal(written.length, 1);
     assert.ok(written[0].input.includes(`#ops: ${used}`), used);
+  }
+});
+
+test("a curate process killed for time after the mark line writes the curation call's answer", async (t) => {
+  const store = storage(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mark = "=== buzz-to-claude: rules moved ===";
+  for (const [out, written] of [
+    [`${GOOD}\n${mark}\n`, 1], // the rule-moving call hung
+    [`${GOOD}\n${mark}\n# What I've said in Buzz (kept by Claude)\nhalf`, 1], // killed while its answer arrived
+    ["", 0], // the curation call hung: an unanswered try
+  ]) {
+    store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
+    store.setItem(CURATED, "0");
+    const commands = [];
+    const stop = apply({
+      relay: { snapshot: () => ({ status: "ready", origin: "https://x.example", viewer: me, session: { readRemote: async () => [] } }), subscribe: () => () => {} },
+      host: {
+        runCommand: async (cmd, input) => { commands.push({ cmd, input }); return "ok"; },
+        spawn: async (processId, { onStdout }) => {
+          let done;
+          const exited = new Promise((resolve) => { done = resolve; });
+          return { end: async () => { if (out) onStdout(out); }, kill: () => done(null), exited };
+        },
+      },
+    });
+    for (let n = 0; n < 5; n++) await tick();
+    t.mock.timers.tick(10 * 60 * 1000);
+    for (let n = 0; n < 5; n++) await tick();
+    stop();
+    const memory = commands.filter((call) => call.cmd.startsWith("memory-"));
+    assert.equal(memory.length, written, out.slice(-20));
+    if (written) assert.ok(memory[0].input.includes("ship it") && !memory[0].input.includes("half"));
+    else assert.equal(store.getItem(PENDING), "- 6:00 PM You: ship it\n\n");
   }
 });
 

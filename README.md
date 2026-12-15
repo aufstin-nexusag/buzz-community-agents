@@ -153,8 +153,9 @@ own edits to it stay) and up to 150,000 bytes of the lines appended since the la
 (a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart.
 A second call with the same flags, on Opus (Sonnet if Opus fails), gets only that answer and moves any rule left
 outside "For Nexus OS (ask me first)" into that section, merging lines that state the same rule; a single-purpose
-call does this more reliably than the long prompt alone. The process prints both answers, and the plugin uses the
-second if it passes the checks below, else the first. An answer replaces the memory only if it has the file's
+call does this more reliably than the long prompt alone. The process prints both answers, the first before the second
+call starts, and the plugin uses the second if it passes the checks below, else the first; if the process passes its
+10-minute limit after the first answer, the first is used alone. An answer replaces the memory only if it has the file's
 heading and all five sections in order, nothing but list items after the last one, stays under 20 KB, and the file
 still matches the copy Claude was given (`buzz-memory.base`, the memory as the last curation read it); if you edited
 it meanwhile, your edit stays and the next sync curates again from it. That checks the file's shape, not its
@@ -170,8 +171,9 @@ followed, on the next sync, by a pass that gives Claude only the memory and asks
 characters, dropping what is resolved and the oldest lines first, and the next try at the waiting lines takes a
 smaller helping. Three such passes at most: after that, until a curation of log lines is written, an answer over
 20 KB counts as unusable. After each curation, `buzz-log.cursor` names the last message it covered; if Buzz loses the
-plugin's stored data, the waiting lines are read back from the log after that message. At most 400,000 bytes of
-lines wait for curation: past that, the oldest wait in the log only.
+plugin's stored data, the waiting lines are read back from the log after that message. The plugin keeps at most
+400,000 bytes of waiting lines; past that the rest waits in the log, and once those are curated the next sync reads
+the next 400,000 bytes after `buzz-log.cursor` back from it, so a backfill of any size is curated whole, in order.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
@@ -179,7 +181,7 @@ so a piece whose append missed Buzz's deadline isn't written twice (the command 
 piece's heading but not all of its last message (an append cut off while writing), its messages stay unlogged in
 the plugin's records, the next sync reads the waiting lines back from the log and then appends the messages the log
 lacks, so curation sees each message once. A message cut off after its id stays cut short in the log. A message
-longer than 8,000 characters is logged cut at that length, ending in "…". A log that doesn't end in a line break
+longer than 8,000 characters (an emoji counts as one) is logged cut at that length, ending in "…". A log that doesn't end in a line break
 gets one before the next piece. Control characters other than tabs and line breaks are dropped from message text. A
 command Buzz kills can leave `.piece.tmp`, `.piece.tmp.tail`, `.waiting.tmp`, `buzz-log.cursor.tmp` or
 `buzz-memory.md.tmp` in `~/.claude/buzz` until its next run, which removes or replaces it.
