@@ -21,7 +21,7 @@
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          "[Console]::InputEncoding = New-Object Text.UTF8Encoding $false; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); $tmp = Join-Path $d 'buzz.md.tmp'; [IO.File]::WriteAllText($tmp, $t, (New-Object Text.UTF8Encoding $false)); Move-Item -Force $tmp (Join-Path $d 'buzz.md'); 'ok'"
+          "$ErrorActionPreference = 'Stop'; try { [Console]::InputEncoding = New-Object Text.UTF8Encoding $false; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); $f = Join-Path $d 'buzz.md'; $tmp = Join-Path $d 'buzz.md.tmp'; [IO.File]::WriteAllText($tmp, $t, (New-Object Text.UTF8Encoding $false)); if (Test-Path -LiteralPath $f) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }; 'ok' } catch { exit 1 }"
         ],
         "maxInputBytes": 65536
       }
