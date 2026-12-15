@@ -39,6 +39,7 @@ const CURATE_TIMEOUT_MS = 10 * 60 * 1000;
 // answered unusably on that smallest helping is left to the log: three more such answers.
 const HALVINGS = 3;
 const SKIP_AFTER = 6;
+const TRIM_TRIES = 3; // passes asking Claude only to shorten an over-size memory, before over-size counts as unusable
 const PAGE = 500; // events per Buzz read; a full page means older ones may wait
 const PAGES = 20;
 const ID_CHARS = 12; // the message id at the start of each log line
@@ -77,7 +78,9 @@ myself, never how an agent or a tool works. An open ask about a rule says only w
 Nexus OS)". Facts about what happened are not rules and stay where they belong: what an agent did, found or answered
 in a given run, and on which day, is Live context. Put each rule once under "For Nexus OS (ask me first)", as one
 line whose text starts "Proposal:" (or "Decide:" for a question it leaves open), for me to approve before anyone
-files it in Nexus OS with propose_context_change; definitions and policies go there too. My DM answers go to the company brain only on my yes. Before you answer, read every line
+files it in Nexus OS with propose_context_change; definitions and policies go there too. Two lines that state the
+same setting or step (an agent's wake list in a Proposal and a Decide, say) become one, a Decide while it is open.
+Every line in that last section is a "- " item. My DM answers go to the company brain only on my yes. Before you answer, read every line
 outside "For Nexus OS (ask me first)" and move any rule you find there. Never write a plain @ (write ＠). Keep the
 file under 12,000 characters. If nothing new matters, return the current file, with any rule moved.`;
 
@@ -297,6 +300,7 @@ export function apply(ctx) {
   const CURATED = "nexus.claude-sync.curated.v1"; // last attempt (milliseconds), shared across communities
   const FAILS = "nexus.claude-sync.fails.v1"; // curations in a row whose answer wasn't usable
   const TRIM = "nexus.claude-sync.trim.v1"; // "1": the last answer was over MEMORY_MAX_BYTES, so shorten the memory next
+  const TRIMS = "nexus.claude-sync.trims.v1"; // trim passes tried since a memory was last written
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
   const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
   const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
@@ -402,8 +406,9 @@ export function apply(ctx) {
   }
 
   /** Appends one piece. It is stored first and stays stored until an append says ok, so the next sync sends it again
-   * unchanged, and an append that wrote it but missed its deadline finds its first line and doesn't write it twice. */
-  async function send(host, piece) {
+   * unchanged, and an append that wrote it but missed its deadline finds its first line, doesn't write it twice and
+   * answers "had". `fromLog`: this sync read the waiting lines back from the log, so they already hold such a piece. */
+  async function send(host, piece, fromLog = false) {
     unsent[host] = piece;
     save(UNSENT, JSON.stringify(unsent));
     const out = (await runOut("append", piece.text)) ?? "";
@@ -421,11 +426,11 @@ export function apply(ctx) {
       save(UNSENT, JSON.stringify(unsent));
       return false;
     }
-    if (!/\bok\b/.test(out)) return (warnOnce("couldn't append to ~/.claude/buzz/buzz-log.md"), false);
+    if (!/\b(ok|had)\b/.test(out)) return (warnOnce("couldn't append to ~/.claude/buzz/buzz-log.md"), false);
     const community = (seen[host] ??= {});
     for (const [id, at] of piece.entries) community[id] = at;
     save(SEEN, JSON.stringify(seen));
-    addPending(piece.text);
+    if (!(fromLog && /\bhad\b/.test(out))) addPending(piece.text);
     delete unsent[host];
     save(UNSENT, JSON.stringify(unsent));
     return true;
@@ -483,8 +488,11 @@ export function apply(ctx) {
     curating = true;
     curatedAt = Date.now();
     save(CURATED, curatedAt);
-    // After an answer over MEMORY_MAX_BYTES, a pass that only shortens the memory: no log lines, nothing freed.
+    // After an answer over MEMORY_MAX_BYTES, up to TRIM_TRIES passes that only shorten the memory: no log lines, nothing
+    // freed. Once they are used up, an answer over the limit counts as an unusable one, until a memory is written.
     const trim = String(load(TRIM, "")) === "1";
+    const trims = Number(load(TRIMS, 0)) || 0;
+    if (trim) save(TRIMS, trims + 1);
     // After failed answers the next tries take a half, then a quarter, then an eighth of the usual helping, in whole
     // blocks (a block bigger than that goes alone; log pieces are under 60 KB). The last fallbacks only guard against
     // a log without blank lines.
@@ -492,10 +500,14 @@ export function apply(ctx) {
     const helping = CURATE_INPUT_BYTES / 2 ** Math.min(HALVINGS, fails);
     const chunk = trim ? "" : headBlocks(pending, helping, false) || firstBlock(pending) || headBlocks(pending, CURATE_INPUT_BYTES) || pending;
     const failed = async (code, text) => {
-      // A Claude that couldn't answer at all (not signed in, offline) only halves the helping; answers it gave but
-      // that weren't usable count on past HALVINGS, and SKIP_AFTER of them leave this stretch to the log. A failed
-      // trim pass is simply tried again later.
-      if (trim) return warnOnce(text);
+      // A Claude that couldn't answer at all (not signed in, offline: the curate process exits non-zero) only halves
+      // the helping; answers it gave but that weren't usable (empty, the wrong shape, too long, cut off for size)
+      // count on past HALVINGS, and SKIP_AFTER of them leave this stretch to the log. A failed trim pass is tried again
+      // 3 hours later, TRIM_TRIES times at most.
+      if (trim) {
+        if (trims + 1 >= TRIM_TRIES) save(TRIM, 0);
+        return warnOnce(text);
+      }
       const count = code === 0 ? fails + 1 : Math.min(HALVINGS, fails + 1);
       if (code === 0 && chunk && count >= SKIP_AFTER) {
         save(FAILS, 0);
@@ -508,12 +520,16 @@ export function apply(ctx) {
     let out = "";
     let err = "";
     let proc = null;
+    let overflow = false;
     let timer;
     try {
       proc = await ctx.host.spawn("curate", {
         onStdout: (data) => {
           out += data;
-          if (out.length > 4 * MEMORY_MAX_BYTES && proc) proc.kill();
+          if (out.length > 4 * MEMORY_MAX_BYTES && proc && !overflow) {
+            overflow = true;
+            proc.kill();
+          }
         },
         onStderr: (data) => {
           err = (err + data).slice(-2000);
@@ -522,9 +538,10 @@ export function apply(ctx) {
       timer = setTimeout(() => proc.kill(), CURATE_TIMEOUT_MS);
       const note = trim ? `${CURATE_PROMPT}\n\n${TRIM_NOTE}` : CURATE_PROMPT;
       await proc.end(`\n=== NOTE ===\n${note}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
-      const code = await proc.exited;
+      const exit = await proc.exited;
+      const code = overflow ? 0 : exit; // killed for its size: an answer, just not a usable one
       const next = code === 0 ? memoryFrom(out) : null;
-      if (!next && code === 0 && !trim && memoryFrom(out, Infinity)) {
+      if (!next && code === 0 && !trim && trims < TRIM_TRIES && memoryFrom(out, Infinity)) {
         // Usable but too long: no helping size fixes that, so the next sync asks Claude only to shorten the memory.
         save(TRIM, 1);
         curatedAt = 0;
@@ -542,6 +559,7 @@ export function apply(ctx) {
       }
       if (!/\bok\b/.test(wrote)) return warnOnce("couldn't write ~/.claude/buzz/buzz-memory.md");
       save(trim ? TRIM : FAILS, 0);
+      save(TRIMS, 0);
       await release(chunk);
     } catch (reason) {
       warnOnce(`curation failed: ${reason && reason.message ? reason.message : reason}`);
@@ -588,6 +606,7 @@ export function apply(ctx) {
     const cutoff = since - 86400;
     prune(cutoff);
     const community = (seen[host] ??= {});
+    let fromLog = false;
     if (!pendingKnown) {
       // Before anything is appended, so the rebuilt lines and later pieces don't overlap.
       const rebuilt = await waitingFromLog();
@@ -596,11 +615,12 @@ export function apply(ctx) {
         pending = rebuilt;
         save(PENDING, pending);
         pendingKnown = true;
+        fromLog = true;
       }
     }
     // A piece whose append never said ok goes first, byte for byte; until it lands nothing newer is appended.
     const waiting = unsent[host];
-    if (waiting && typeof waiting.text === "string" && Array.isArray(waiting.entries) && !(await send(host, waiting))) {
+    if (waiting && typeof waiting.text === "string" && Array.isArray(waiting.entries) && !(await send(host, waiting, fromLog))) {
       curate();
       return;
     }

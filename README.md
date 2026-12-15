@@ -151,26 +151,28 @@ none of your settings, hooks or CLAUDE.md files), given `~/.claude/buzz/buzz-mem
 own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads
 (a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart.
 A second call with the same flags, on Opus (Sonnet if Opus fails), gets only that answer and moves any rule left
-outside "For Nexus OS (ask me first)" into that section; a single-purpose call does this more reliably than the long
-prompt alone. Its answer replaces the memory only if it has the file's heading and all five sections in order,
+outside "For Nexus OS (ask me first)" into that section, merging lines that state the same rule; a single-purpose
+call does this more reliably than the long prompt alone. If both fail, the first answer is used as it is. Its answer replaces the memory only if it has the file's heading and all five sections in order,
 nothing but list items after the last one, stays under 20 KB, and the file still matches the copy Claude was given
 (`buzz-memory.base`, the memory as the last curation read it); if you edited it meanwhile, your edit stays and the
 next sync curates again from it. That checks the file's shape, not its content: the prompt tells Claude to treat the
 log as data. One code fence around the whole answer is removed first.
 
 A failed or unusable answer keeps the memory and the waiting lines for the next try, 3 hours later. Each try after a
-failure takes half as many lines, down to an eighth, in whole threads (a thread bigger than that goes alone). If
-Claude still answers unusably three more times on that smallest helping, those lines are skipped: they stay in the
-log but not in the memory, and Buzz's console says so. A Claude that can't answer at all (signed out, offline) skips
-nothing; its lines wait. An answer whose only fault is being over 20 KB is followed, on the next sync, by a pass that
-gives Claude only the memory and asks it to cut the file under 12,000 characters, dropping what is resolved and
-the oldest lines first; the waiting lines follow after it. After each curation, `buzz-log.cursor` names the last
+failure takes half as many lines, down to an eighth, in whole threads (a thread bigger than that goes alone). An
+answer that is empty, isn't the file's shape, or runs past 80,000 characters is unusable; if Claude still answers
+unusably three more times on that smallest helping, those lines are skipped: they stay in the log but not in the
+memory, and Buzz's console says so. A Claude that can't answer at all (signed out, offline: the process exits with an
+error) skips nothing; its lines wait. An answer whose only fault is being over 20 KB is followed, on the next sync,
+by a pass that gives Claude only the memory and asks it to cut the file under 12,000 characters, dropping what is
+resolved and the oldest lines first; the waiting lines follow after it. After three such passes fail, an answer
+over 20 KB counts as unusable, until a memory is written again. After each curation, `buzz-log.cursor` names the last
 message it covered; if Buzz loses the plugin's stored data, the waiting lines are read back from the log after that
 message. At most 400,000 bytes of lines wait for curation: past that, the oldest wait in the log only.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
-so a piece whose append missed Buzz's deadline isn't written twice. If the log has a piece's heading but not all of
+so a piece whose append missed Buzz's deadline isn't written twice (the command answers "had"). If the log has a piece's heading but not all of
 its last message (an append cut off while writing), its messages stay unlogged in the plugin's records, the next
 sync reads the waiting lines back from the log and then appends the messages the log lacks, so curation sees each
 message once. A message cut off after its id stays cut short in the log. A log that doesn't end in a line break gets
@@ -182,7 +184,8 @@ The memory keeps decisions, preferences, open asks and live context. Rules appea
 first)", each once, as a "Proposal:" or a "Decide:" for your approval: who may, must or should do something, how
 things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
 or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
-retries). A line elsewhere about a rule still open names only what is undecided and points there. What an agent did
+retries). A line elsewhere about a rule still open names only what is undecided and points there. If you edit the
+memory, keep that last section to "- " items: an answer with any other line after its last heading isn't used. What an agent did
 or found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send
 this content off your computer.
 
