@@ -200,7 +200,9 @@ approval: who may, must or should do something, who handles or owns a kind of wo
 things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
 or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
 retries). A rule that an agent, a person or a document reports in a line about what happened moves there too, and so does
-what an answered approval says someone may do or how a tool now works; a line Claude isn't sure about moves.
+what an answered approval says someone may do or how a tool now works, and a setting or access reported as
+switched on or off, enabled, disabled or granted (the line keeps only that it happened); a line Claude isn't sure
+about moves.
 Each rule carries the date and channel of the earliest line that states it (for an agent's setting, the
 message that set it, not a later reply that shows it at work), copied from that line. A line
 elsewhere about a rule still open names only what is undecided and points there. If you edit the memory, keep that

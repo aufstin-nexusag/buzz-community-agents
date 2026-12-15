@@ -195,20 +195,22 @@ test("append and ids commands take a whole piece or id list, memory commands a w
   // No settings, hooks or CLAUDE.md files of any kind reach the curating Claude ("project" loaded ~/.claude/CLAUDE.md).
   assert.ok(manifest.host.processes[0].args.join(" ").includes('--setting-sources ""'));
   // The script is two parts run by eval; every Claude call goes through one function with those flags. A second,
-  // single-purpose call (Opus, else Sonnet) only moves rules left outside For Nexus OS; its prompt is the last two
+  // single-purpose call (Opus, else Sonnet) only moves rules left outside For Nexus OS; its prompt is the last three
   // arguments. Both answers are printed around a mark line, and the plugin picks (answersOf).
   const curate = manifest.host.processes[0].args;
   assert.deepEqual(curate.slice(0, 3), ["-c", 'eval "$1 $2"', "sh"]);
-  assert.equal(curate.length, 7);
+  assert.equal(curate.length, 8);
   const script = `${curate[3]} ${curate[4]}`;
   assert.equal(script.split("claude -p").length - 1, 1);
   assert.match(script, /ask\(\) \{ claude -p "\$@" --setting-sources "" --tools "" --strict-mcp-config --no-session-persistence; \}/);
   assert.match(script, /\| ask --model sonnet\) \|\| exit 1;/);
-  assert.match(script, /ask "\$3 \$4" --model opus\) \|\| s=\$\(printf '%s\\n' "\$o" \| ask "\$3 \$4" --model sonnet\) \|\| s=;/);
+  assert.match(script, /ask "\$3 \$4 \$5" --model opus\) \|\| s=\$\(printf '%s\\n' "\$o" \| ask "\$3 \$4 \$5" --model sonnet\) \|\| s=;/);
   // The curation call's answer and the mark are printed before the rule-moving call starts, so a hung second call
   // can't take the first answer with it.
   assert.match(script, /\[ -n "\$o" \] \|\| exit 0; printf '%s\\n%s\\n' "\$o" "=== buzz-to-claude: rules moved ==="; s=\$\(/);
   assert.ok(script.endsWith(`printf '%s\\n' "$s"`));
+  assert.match(curate[7], /switched on or off, enabled, disabled, granted, refused, removed or set still states a setting/);
+  assert.ok(curate[7].endsWith("Change nothing else. Return only the file."));
   // The waiting commands give the oldest lines after the cursor, cut after a whole block, and say when more follow.
   const waitingArgs = (cmdId) => manifest.host.commands.find((c) => c.id === cmdId).args.join(" ");
   assert.match(waitingArgs("waiting-unix"), /head -c 400000 "\$t" \| LC_ALL=C awk/);

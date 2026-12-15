@@ -80,7 +80,9 @@ something is approved, counted, reported or filed; or what a word means. The ans
 access (a person's access to a system, channel or repo; an agent's scopes, keys or apps) is a rule too, even when a
 line reports it as answered or closed on a day. A line that reports approvals answered or closed keeps only their
 numbers, whether each was done, dropped or not needed, and "(see For Nexus OS)"; what an answer says anyone may do,
-or how a tool or agent now works, moves there. For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
+or how a tool or agent now works, moves there. So does a setting or access reported as something switched on or off,
+enabled, disabled, granted, refused or removed: it goes there as what is now so, and the other line keeps only that it
+happened. For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
 (wake lists, edit lists, audiences), whom it serves and what it is for, its schedule, home channel, routes and
 hand-offs, and how it answers, formats, retries or handles errors. That holds even when it is my own preference or
 my decision about an agent, and when someone only reports it. A Decisions line about an agent says only "I created
