@@ -134,20 +134,22 @@ next run, or the person says so in the agent's thread.
 ## Buzz to Claude
 
 While Buzz is open, the plugin checks the current community every 10 minutes and when you switch communities.
-The first sync on this computer brings in the last 7 days. Later syncs append only new messages to
+The first sync on this computer brings in the last 7 days; after Buzz was closed for longer, a sync reaches back to a
+day before the last complete one (at most 30 days). Syncs append only new messages to
 `~/.claude/buzz/buzz-log.md`: yours, and replies in threads you wrote in during the last 30 days (with the thread's
 first message as context). The log grows over time. The plugin never rewrites or truncates it. It labels replies
 from other people and agents as `them (name, key)` and quotes their extra lines. Each message line starts with the
 first 12 characters of the message's id. Before appending, the plugin asks the log which of the new messages it
 already holds and leaves those out, so a message is logged once even if Buzz loses the plugin's stored data. A
 thread too long for one append is split between messages under a repeated heading. Reads page back past 500
-messages. One sync runs at a time, even with two copies of the plugin (an update mid-sync, or two Buzz windows).
+messages. Copies of the plugin take turns through a lock in Buzz's storage (an update mid-sync, say); two Buzz
+windows starting a sync in the same instant could still both pass it and log a message twice.
 
 Every 3 hours, while new lines wait, the plugin starts its `curate` process: your own Claude Code
 (`claude -p --setting-sources "" --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers, and
 none of your settings, hooks or CLAUDE.md files), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your
-own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads; a
-first week's backfill takes a few rounds, ten minutes apart. Its answer replaces the memory only if it has the
+own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads
+(a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart. Its answer replaces the memory only if it has the
 file's heading and all five sections in order, nothing but list items after the last one, stays under 20 KB, and the
 file still matches the copy Claude was given (`buzz-memory.base`, the memory as the last curation read it); if you
 edited it meanwhile, your edit stays and the next sync curates again from it. That checks the file's shape, not
@@ -158,9 +160,11 @@ bytes of lines wait for curation: past that, the oldest wait in the log only.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
-so a piece whose append missed Buzz's deadline isn't written twice. The memory keeps decisions, preferences, open
-asks and live context; company rules, including what an agent may do or how it reports, appear as proposals for
-your approval. Only that Claude Code call, on your own account, sends this content off your computer.
+so a piece whose append missed Buzz's deadline isn't written twice. If the log has a piece's heading but not its
+last line (an append cut off while writing), its messages stay unlogged in the plugin's records and the next sync
+appends the ones the log lacks. The memory keeps decisions, preferences, open asks and live context. Rules (who may
+wake or use an agent, its schedule, routes and hand-offs, how an agent or desk answers or reports, company
+definitions and policies) appear only as proposals for your approval. Only that Claude Code call, on your own account, sends this content off your computer.
 
 Buzz asks you to allow its commands (appending, listing which message ids the log holds, writing the memory and
 the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one

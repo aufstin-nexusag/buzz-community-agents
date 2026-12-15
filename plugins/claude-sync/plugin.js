@@ -56,15 +56,21 @@ Use these sections in order:
 "## Live context" (what I'm working on and waiting for)
 "## For Nexus OS (ask me first)"
 
-One line per item, with its date and channel. Keep what helps future work. Drop chatter, greetings, thanks,
-acknowledgements and anything resolved or older than 14 days unless still open. Attribute other people's points
-to them ("Jim said ..."). Never keep company rules, definitions or policies as facts here: a rule for the company
-or its agents (who may do what, how something is reported, approved or counted) is one. What an agent or a desk may
-do, or how it reports, files or answers, is a rule even when it is my own preference or my decision about an agent:
-keep its text out of Decisions and Preferences (Decisions may say only that I changed agent X). List each rule as a
-one-line proposal under "For Nexus OS (ask me first)" for me to approve before anyone files it in Nexus OS with
-propose_context_change. My DM answers go to the company brain only on my yes. Never write a plain @ (write ＠).
-Keep the file under 12,000 characters. If nothing new matters, return the current file unchanged.`;
+Every item is one line starting "- ", with its date and channel; a section with nothing in it stays empty (no
+placeholder line). Keep what helps future work. Drop chatter, greetings, thanks, acknowledgements and anything
+resolved or older than 14 days unless still open. Attribute other people's points to them ("Jim said ...").
+
+Rules never go in Decisions, Preferences, Open asks or Live context, not even as part of a line. A rule is anything
+about how the company or its agents and desks work: who may wake, use or approve an agent; wake lists, audiences,
+record sets, schedules, home channels, routes and hand-offs; and how an agent or desk answers, reports, files or
+formats things (for example "answers give one line with the source", "look-only asks return a count"). That holds
+even when it is my own preference or my decision about an agent. A Decisions line about an agent says only "I
+created <agent>" or "I changed <agent>'s instructions", with no settings. Preferences hold only how I like to work
+myself. Put each rule, once, as a one-line proposal under "For Nexus OS (ask me first)", for me to approve before
+anyone files it in Nexus OS with propose_context_change; definitions and policies go there too. My DM answers go to
+the company brain only on my yes. Never write a plain @ (write ＠). Keep the file under 12,000 characters. If
+nothing new matters, return the current file unchanged, but move any rule you find in the other sections to
+"For Nexus OS (ask me first)".`;
 
 const HEX = /^[0-9a-f]{64}$/;
 const bytes = (text) => new TextEncoder().encode(text).length;
@@ -199,10 +205,14 @@ function blockEnds(text) {
 function headBlocks(text, limit) {
   let end = 0;
   let clean = 0;
+  const lineAt = (k) => text.slice(k, text.indexOf("\n", k) === -1 ? text.length : text.indexOf("\n", k));
   for (const [at, size] of blockEnds(text)) {
     if (size > limit) break;
     end = at;
-    const next = text.slice(at, text.indexOf("\n", at) === -1 ? text.length : text.indexOf("\n", at));
+    // Look past any piece headings ("## ..."): the thread after them may be the same thread's next part.
+    let k = at;
+    while (text.startsWith("## ", k) && text.indexOf("\n\n", k) !== -1) k = text.indexOf("\n\n", k) + 2;
+    const next = lineAt(k);
     if (!(next.startsWith("### ") && next.endsWith(" (continued)"))) clean = at;
   }
   // A clean cut that holds no message (only a piece heading) would spend a Claude call on nothing.
@@ -254,6 +264,7 @@ export function apply(ctx) {
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
   const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
   const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
+  const SYNCED = "nexus.claude-sync.synced.v1"; // host -> when its last sync appended everything (seconds)
   const owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const seen = Object.create(null);
@@ -359,7 +370,16 @@ export function apply(ctx) {
   async function send(host, piece) {
     unsent[host] = piece;
     save(UNSENT, JSON.stringify(unsent));
-    if (!(await run("append", piece.text))) return (warnOnce("couldn't append to ~/.claude/buzz/buzz-log.md"), false);
+    const out = (await runOut("append", piece.text)) ?? "";
+    if (/\bpartial\b/.test(out)) {
+      // The log has this piece's heading but not its last line: an append was cut off while writing. Its messages
+      // stay unseen, so the next sync's ids check logs the ones that are missing; curation gets this text now.
+      addPending(piece.text);
+      delete unsent[host];
+      save(UNSENT, JSON.stringify(unsent));
+      return false;
+    }
+    if (!/\bok\b/.test(out)) return (warnOnce("couldn't append to ~/.claude/buzz/buzz-log.md"), false);
     const community = (seen[host] ??= {});
     for (const [id, at] of piece.entries) community[id] = at;
     save(SEEN, JSON.stringify(seen));
@@ -480,7 +500,16 @@ export function apply(ctx) {
       }
     })();
     const now = Math.floor(Date.now() / 1000);
-    const since = now - DAYS * 86400;
+    // Normally the last DAYS; after a longer gap (Buzz closed for a week or more), back to a day before the last full
+    // sync, up to ROOT_DAYS. The ids check keeps the longer read from logging anything twice.
+    const synced = (() => {
+      try {
+        return Number(JSON.parse(load(SYNCED, "{}"))[host]) || 0;
+      } catch {
+        return 0;
+      }
+    })();
+    const since = synced ? Math.max(now - ROOT_DAYS * 86400, Math.min(now - DAYS * 86400, synced - 86400)) : now - DAYS * 86400;
     const cutoff = since - 86400;
     prune(cutoff);
     const community = (seen[host] ??= {});
@@ -592,8 +621,22 @@ export function apply(ctx) {
       }
     }
     const tag = `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`; // this sync's piece tags
+    let complete = true;
     for (const piece of splitLog(section, tag)) {
-      if (!(await send(host, piece))) break;
+      if (!(await send(host, piece))) {
+        complete = false;
+        break;
+      }
+    }
+    if (complete) {
+      let all = {};
+      try {
+        all = JSON.parse(load(SYNCED, "{}")) || {};
+      } catch {
+        all = {};
+      }
+      all[host] = now;
+      save(SYNCED, JSON.stringify(all));
     }
     // Lines from an earlier sync may still wait even on a quiet one. Not awaited: a Claude call can take minutes,
     // and syncs go on meanwhile.

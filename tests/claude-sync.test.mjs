@@ -278,6 +278,52 @@ test("with no stored waiting lines, the first sync takes them from the log after
   assert.equal(store.getItem(PENDING), "## h · synced x · t-2\n\n### #ops · thread 1\n- 0000000000b1 · x You: later\n\n");
 });
 
+test("a curation chunk never ends between two parts of one thread, even across a piece heading", () => {
+  const small = Array.from({ length: 10 }, (_, n) => `### #a · thread s${n}\n- ${String(n).padStart(12, "0")} · x You: ${"s".repeat(5000)}\n\n`).join("");
+  const part = (k, cont) => `## h · synced x · t-${k}\n\n### #b · thread big${cont ? " (continued)" : ""}\n${Array.from({ length: 30 }, (_, n) => `- ${String(1000 + k * 100 + n).padStart(12, "0")} · x them (y, 1): ${"y".repeat(1500)}\n`).join("")}\n`;
+  const text = `## h · synced x · t-0\n\n${small}${part(1, false)}${part(2, true)}${part(3, true)}`;
+  const chunk = claudeSync.headBlocks(text, 150000);
+  assert.ok(!chunk.includes("thread big"));
+  assert.match(text.slice(chunk.length), /^## h · synced x · t-1\n\n### #b · thread big\n/);
+});
+
+test("a partial append leaves its messages unlogged in the records; the next sync appends only the missing ones", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const three = [1, 2, 3].map((n) => ({ ...msg(n, me, now - 300 + n, `p${n}`), id: hexId(n) }));
+  let log = "";
+  const command = (partial) => async (cmd, input) => {
+    if (cmd.startsWith("ids-")) {
+      const want = new Set(input.split("\n").filter(Boolean));
+      return [...new Set([...log.matchAll(/^- ([0-9a-f]{12}) /gm)].map((m) => m[1]).filter((x) => want.has(x))), "ok"].join("\n");
+    }
+    if (cmd.startsWith("append-")) {
+      if (partial) {
+        log += input.slice(0, input.indexOf("\n- ", input.indexOf("\n- ") + 1) + 1);
+        return "partial";
+      }
+      if (!log.split("\n").includes(input.split("\n")[0])) log += input;
+    }
+    return cmd.startsWith("waiting-") ? "\nok\n" : "ok";
+  };
+  await syncOnce(async () => three, command(true));
+  assert.deepEqual(JSON.parse(store.getItem(SEEN))["x.example"] ?? {}, {});
+  assert.equal(store.getItem("nexus.claude-sync.unsent.v1"), "{}");
+  await syncOnce(async () => three, command(false));
+  for (const e of three) assert.equal((log.match(new RegExp(`^- ${e.id.slice(0, 12)} `, "gm")) || []).length, 1);
+});
+
+test("after Buzz was closed 12 days, a sync reads back 13 days; after 60, at most 30", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  for (const [away, back] of [[12, 13], [60, 30]]) {
+    store.setItem("nexus.claude-sync.synced.v1", JSON.stringify({ "x.example": now - away * 86400 }));
+    const since = [];
+    await syncOnce(async ([f]) => { if (f["#e"]) since.push(f.since); return f.authors ? [msg(1, me, now - 60, "x")] : []; }, async (cmd) => (cmd.startsWith("waiting-") ? "\nok\n" : "ok"));
+    assert.equal(Math.round((now - since[0]) / 86400), back);
+  }
+});
+
 test("an answer with chatter after its last section is not written", () => {
   assert.equal(claudeSync.memoryFrom(`${GOOD}\nDone: updated the file.`), null);
   assert.ok(claudeSync.memoryFrom(`${GOOD}\n- one more\n  its second line`));
