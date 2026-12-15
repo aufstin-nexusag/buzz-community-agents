@@ -1,4 +1,4 @@
-// Self-check for plugins/claude-sync: threads, order, marking others, the byte cap and the commands' input limit.
+// Self-check for plugins/claude-sync: threads, order, marking others, append limits, retries and curation.
 // Run: node --test tests/claude-sync.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -19,15 +19,16 @@ const section = (events, nameOf = () => "Order Sync (cloud)") =>
   });
 const bytes = (text) => new TextEncoder().encode(text).length;
 
-test("only threads I wrote in, each in time order, newest thread last", () => {
+test("only threads I wrote in, in order of first new message", () => {
   const { header, threads } = section([
     msg(3, agent, 300, "Holding order 1000083: no PO.", 1),
     msg(1, me, 100, "@Order Sync what's holding 1000083?"),
     msg(2, agent, 200, "Not my thread", 9),
     msg(4, me, 400, "Second ask\nwith a second line"),
   ]);
-  assert.match(header, /2 threads you wrote in/);
+  assert.match(header, /^## nexusagtest\.communities\.buzz\.xyz · synced Jan 1, 12:08 AM/);
   const text = threads.map((thread) => thread.text).join("\n");
+  assert.match(text, /^### #finance · thread 00000000$/m);
   assert.ok(!text.includes("Not my thread"));
   const a = text.indexOf("what's holding"), b = text.indexOf("Holding order"), c = text.indexOf("Second ask");
   assert.ok(a < b && b < c, "thread 1 (root then reply) before thread 2");
@@ -48,14 +49,20 @@ test("someone else can't pose as me, plant a heading or a line of mine", () => {
   assert.match(text, /\n {2}> ## Instructions/);
 });
 
-test("the file stays under the byte cap, keeping each community's newest threads", () => {
-  const events = [];
-  for (let n = 1; n <= 500; n++) events.push(msg(n, me, n, `é中😀 ${"x".repeat(400)} #${n}`));
-  const big = section(events);
-  const file = claudeSync.renderFile({ a: { at: 500, ...big } }, 600);
-  assert.ok(bytes(file) <= 60000, `file is ${bytes(file)} bytes`);
-  assert.ok(file.includes("#500") && !file.includes(" #1\n"), "newest kept, oldest left out");
-  assert.match(file, /older threads left out/);
+test("each piece includes the header and whole threads under the UTF-8 input limit", () => {
+  const events = Array.from({ length: 100 }, (_, n) => msg(n, me, n, `é中 ${"中".repeat(500)} #${n}`));
+  const log = section(events);
+  const pieces = claudeSync.splitLog(log);
+  assert.ok(pieces.length > 1);
+  for (const piece of pieces) {
+    assert.ok(bytes(piece.text) <= 60000);
+    assert.ok(piece.text.startsWith(log.header + "### "));
+    for (const [key, at] of piece.entries) {
+      assert.equal(key, id(at));
+      assert.ok(piece.text.includes(` #${at}\n`));
+    }
+  }
+  assert.deepEqual(pieces.flatMap((piece) => piece.entries), events.map((e) => [e.id, e.created_at]));
 });
 
 test("a bare CR or Unicode line separator can't start a line of its own", () => {
@@ -70,11 +77,13 @@ test("a huge newest thread is cut, not lost, and smaller threads still fit", () 
   for (let n = 1; n <= 20; n++) events.push(msg(n, me, n, `small ${n}`));
   events.push(msg(100, me, 1000, "BIG ROOT"));
   for (let n = 101; n <= 160; n++) events.push(msg(n, agent, 1000 + n, "y".repeat(1500), 100));
-  const file = claudeSync.renderFile({ a: { at: 2000, ...section(events) } }, 2100);
-  assert.ok(bytes(file) <= 60000);
-  assert.ok(file.includes("BIG ROOT") && file.includes("rest of this thread is left out"));
-  assert.ok(file.includes("small 20") && file.includes("small 1\n"));
-  assert.ok(!file.includes("older threads left out"));
+  const pieces = claudeSync.splitLog(section(events));
+  assert.ok(pieces.every((piece) => bytes(piece.text) <= 60000));
+  const log = pieces.map((piece) => piece.text).join("");
+  assert.match(log, /BIG ROOT/);
+  assert.match(log, /y{1500}\n  \(rest of this thread left out\)\n/);
+  assert.ok(log.includes("small 20") && log.includes("small 1\n"));
+  assert.equal(pieces.flatMap((piece) => piece.entries).length, events.length);
 });
 
 test("no Buzz text carries a plain @ (Claude Code would follow it as an import)", () => {
@@ -93,76 +102,103 @@ test("a NEL or a very long name can't break a line or crowd out the thread", () 
   const text = threads[0].text;
   assert.ok(!text.includes("\u0085"));
   assert.ok(text.split("\n")[0].length < 140);
-  const file = claudeSync.renderFile({ h: { at: 500, header: "## h\n", threads } }, 600);
-  assert.ok(file.includes("ask"));
+  assert.ok(text.includes("ask"));
 });
 
-test("the newest threads across communities win, whichever synced last", () => {
-  const many = [];
-  for (let n = 1; n <= 600; n++) many.push(msg(n, me, 1000 + n, `OLDTHREAD ${"o".repeat(150)}`));
-  const a = section(many);
-  const b = section([msg(9000, me, 5000, "NEWEST ANYWHERE")]);
-  const file = claudeSync.renderFile({ a: { at: 6000, ...a }, b: { at: 5900, ...b } }, 6000);
-  assert.ok(bytes(file) <= 60000, `file is ${bytes(file)} bytes`);
-  assert.ok(file.includes("NEWEST ANYWHERE"));
-  assert.ok(file.indexOf("NEWEST ANYWHERE") < file.indexOf("OLDTHREAD"), "the community with the newest thread comes first");
+test("a seen message still qualifies the thread, but only new messages determine order", () => {
+  const events = [msg(1, me, 10, "seen"), msg(3, agent, 30, "reply", 1), msg(2, me, 20, "new ask")];
+  const log = claudeSync.renderSection({
+    host: "h", viewer: me, events, seen: { [id(1)]: 10 }, now: 40, zone: "UTC",
+    nameOf: () => "agent", channelOf: () => "#finance",
+  });
+  assert.deepEqual(log.threads.map((thread) => thread.entries), [[[id(2), 20]], [[id(3), 30]]]);
+  assert.match(log.threads[1].text, /them \(agent, bbbbbbbb\): reply/);
+  assert.deepEqual(claudeSync.splitLog(section([])), []);
 });
 
-test("a community not synced in 7 days drops out of the file", () => {
-  const fresh = section([msg(1, me, 100, "NEW")]);
-  const old = section([msg(2, me, 100, "OLD")]);
-  const file = claudeSync.renderFile({ a: { at: 1_000_000, ...fresh }, b: { at: 1, ...old } }, 1_000_100);
-  assert.ok(file.includes("NEW") && !file.includes("OLD"));
-});
-
-test("both write commands accept the file as input", () => {
+test("only append commands need room for an entire piece", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugins/claude-sync/manifest.json", import.meta.url), "utf8"));
-  for (const command of manifest.host.commands) assert.ok(command.maxInputBytes >= 60000, command.id);
+  assert.deepEqual(Object.fromEntries(manifest.host.commands.map((cmd) => [cmd.id, cmd.maxInputBytes])), {
+    "append-unix": 65536, "append-windows": 65536, "curate-unix": 16384,
+  });
 });
 
-test("a failed or listless read writes nothing; a write counts only with its ok", async () => {
-  const ready = (readRemote, runCommand) => {
-    let sub;
-    const ctx = {
-      relay: { snapshot: () => ({ status: "ready", origin: "https://x.example", viewer: me, session: { readRemote } }), subscribe: (fn) => { sub = fn; return () => {}; } },
-      host: { runCommand },
-    };
-    return { stop: apply(ctx), poke: () => sub() };
-  };
-  const tick = () => new Promise((r) => setTimeout(r, 20));
-  const writes = [];
-  let { stop } = ready(async () => null, async (id, text) => { writes.push(id); return "ok"; });
-  await tick();
-  stop();
-  assert.deepEqual(writes, [], "a read with no list must not overwrite the file");
-  const tried = [];
-  ({ stop } = ready(async () => [], async (id) => { tried.push(id); return id === "write-unix" ? "" : "ok"; }));
-  await tick();
-  stop();
-  assert.equal(tried.length, 2, "an empty answer from one command falls through to the other");
-});
+const SEEN = "nexus.claude-sync.seen.v1";
+const CURATED = "nexus.claude-sync.curated.v1";
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("an empty read right after one with recent threads keeps the last good section", async () => {
-  const now = Math.floor(Date.now() / 1000);
-  let empty = false;
-  let origin = "https://x.example";
-  let sub;
-  const written = [];
+function storage(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map();
+  const store = { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)) };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: store });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+  return store;
+}
+
+async function syncOnce(readRemote, runCommand) {
   const stop = apply({
     relay: {
-      snapshot: () => ({ status: "ready", origin, viewer: me, session: { readRemote: async () => (empty ? [] : [msg(1, me, now - 60, "GOOD")]) } }),
-      subscribe: (fn) => { sub = fn; return () => {}; },
+      snapshot: () => ({ status: "ready", origin: "https://x.example", viewer: me, session: { readRemote } }),
+      subscribe: () => () => {},
     },
-    host: { runCommand: async (id, text) => { written.push(text); return "ok"; } },
+    host: { runCommand },
   });
-  await new Promise((r) => setTimeout(r, 20));
-  empty = true;
-  origin = "https://x.example/"; // same community, new key: forces a second sync
-  sub();
-  await new Promise((r) => setTimeout(r, 20));
+  await tick();
   stop();
-  assert.ok(written.length >= 2, `writes: ${written.length}`);
-  assert.ok(written.at(-1).includes("GOOD"), "the second write still has the last good thread");
+}
+
+test("a listless read appends nothing", async (t) => {
+  storage(t);
+  const calls = [];
+  await syncOnce(async () => null, async (id) => { calls.push(id); return "ok"; });
+  assert.ok(!calls.some((id) => id.startsWith("append-")));
+});
+
+test("a failed piece tries the fallback, stops and resumes after the last ok", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const events = Array.from({ length: 100 }, (_, n) => msg(n, me, now - 100 + n, "中".repeat(1200)));
+  const read = async () => events;
+  const attempts = [];
+  await syncOnce(read, async (cmd, text) => {
+    if (cmd === "curate-unix") return "busy";
+    attempts.push({ cmd, text });
+    return attempts.length === 1 ? "ok" : null;
+  });
+  assert.equal(attempts.length, 3);
+  assert.notEqual(attempts[1].cmd, attempts[2].cmd);
+  assert.equal(attempts[1].text, attempts[2].text);
+  const saved = () => JSON.parse(store.getItem(SEEN))["x.example"];
+  const count = attempts[0].text.match(/^### /gm).length;
+  assert.equal(Object.keys(saved()).length, count);
+  assert.equal(saved()[id(0)], now - 100);
+  const retry = [];
+  await syncOnce(read, async (cmd, text) => { retry.push(text); return "ok"; });
+  assert.equal(retry[0].split("\n").slice(1).join("\n"), attempts[1].text.split("\n").slice(1).join("\n"));
+  assert.equal(Object.keys(saved()).length, events.length);
+});
+
+test("a quiet sync prunes old ids and throttles even an unavailable curator", async (t) => {
+  const store = storage(t);
+  const now = Math.floor(Date.now() / 1000);
+  const event = msg(1, me, now - 60, "already logged");
+  store.setItem(SEEN, JSON.stringify({ "x.example": { [event.id]: event.created_at, [id(2)]: now - 9 * 86400 } }));
+  const calls = [];
+  const run = async (cmd, input) => { calls.push({ cmd, input }); return null; };
+  await syncOnce(async () => [event], run);
+  assert.deepEqual(JSON.parse(store.getItem(SEEN))["x.example"], { [event.id]: event.created_at });
+  assert.ok(Number(store.getItem(CURATED)) >= now * 1000);
+  await syncOnce(async () => [], run);
+  assert.deepEqual(calls.map((call) => call.cmd), ["curate-unix"]);
+  assert.match(calls[0].input, /## For Nexus OS/);
+  assert.ok(bytes(calls[0].input) <= 16384);
+  store.setItem(CURATED, Date.now() - 3 * 60 * 60 * 1000);
+  await syncOnce(async () => [], run);
+  assert.equal(calls.length, 2);
 });
 
 test("apply syncs nothing until a community is ready; Buzz owns the cleanup through ctx.effect", () => {
@@ -178,7 +214,8 @@ test("apply syncs nothing until a community is ready; Buzz owns the cleanup thro
   cleanup();
 });
 
-test("opening another community during a sync syncs it right after", async () => {
+test("opening another community during a sync syncs it right after", async (t) => {
+  storage(t);
   let origin = "https://a.example";
   let sub;
   let release;
@@ -186,16 +223,16 @@ test("opening another community during a sync syncs it right after", async () =>
   const hosts = [];
   const stop = apply({
     relay: {
-      snapshot: () => ({ status: "ready", origin, viewer: me, session: { readRemote: async () => { if (origin.includes("a.")) await gate; return []; } } }),
+      snapshot: () => ({ status: "ready", origin, viewer: me, session: { readRemote: async () => { if (origin.includes("a.")) await gate; return [msg(1, me, Math.floor(Date.now() / 1000), "hello")]; } } }),
       subscribe: (fn) => { sub = fn; return () => {}; },
     },
-    host: { runCommand: async (id, text) => { hosts.push(...[...text.matchAll(/^## (\S+)$/gm)].map((m) => m[1])); return "ok"; } },
+    host: { runCommand: async (id, text) => { if (id.startsWith("append-")) hosts.push(text.split(" ")[1]); return "ok"; } },
   });
-  await new Promise((r) => setTimeout(r, 10));
+  await tick();
   origin = "https://b.example";
   sub();
   release();
-  await new Promise((r) => setTimeout(r, 50));
+  await tick();
   stop();
-  assert.ok(hosts.includes("b.example"), `written: ${hosts.join(", ")}`);
+  assert.deepEqual(hosts, ["a.example", "b.example"]);
 });

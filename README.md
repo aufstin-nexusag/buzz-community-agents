@@ -1,9 +1,9 @@
 # Buzz community plugins
 
-Five [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each one is plain JavaScript with no
-build, no server and no network access of its own: it reads Buzz's own community session, so none needs a sign-in or
-an outside account. Install the ones you want; Buzz installs plugins per desktop app and they start switched off, so
-turn each on in Manage plugins after installing.
+Five [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each uses Buzz's own community session and
+runs as plain JavaScript with no build or server. Buzz to Claude also uses your own Claude Code account to curate
+memory. Buzz installs plugins per desktop app and starts them switched off. Turn each on in Manage plugins after
+installing.
 
 | Plugin | Folder | What it reads |
 |---|---|---|
@@ -11,7 +11,7 @@ turn each on in Manage plugins after installing.
 | How agents work | `plugins/how-agents-work` | The canvas of the #agents channel |
 | Team roadmap | `plugins/team-roadmap` | The canvas of the #roadmap channel (and saves cards there) |
 | Reviews | `plugins/reviews` | The canvas of the #reviews channel (and saves decisions there) |
-| Buzz to Claude | `plugins/claude-sync` | Your own messages and their threads (and writes them to a file for your Claude) |
+| Buzz to Claude | `plugins/claude-sync` | Your messages and replies in your threads, for a local log and Claude's memory |
 
 ## Agents in this community
 
@@ -133,20 +133,25 @@ next run, or the person says so in the agent's thread.
 
 ## Buzz to Claude
 
-What you say in Buzz doesn't reach your own Claude. This plugin runs inside your Buzz, signed in as you, so it needs
-no key or pairing. Every 10 minutes while Buzz is open, and each time you open a community, it writes your messages
-from the last 7 days, and the replies in those threads, to `.claude/buzz/buzz.md` in your home folder. Each community
-you open gets its own section; one you have not opened in 7 days drops out. The file is rewritten whole each time and
-kept under 60 KB, keeping the newest threads. Other people's and agents' lines are marked `them (name, key)` and
-their extra lines quoted, so nothing in them reads as yours. Every @ in Buzz text is written as ＠, because Claude Code follows
-`@path` lines in a file CLAUDE.md imports. Nothing leaves your computer.
+While Buzz is open, the plugin checks the current community every 10 minutes and when you switch communities.
+The first sync on this computer brings in the last 7 days. Later syncs append only new messages and replies in
+threads you wrote in to `~/.claude/buzz/buzz-log.md`. The log grows over time. The plugin never rewrites or
+truncates it. It labels replies from other people and agents as `them (name, key)` and quotes their extra lines.
 
-It is the one plugin here that runs a command: `sh` on a Mac or Linux, PowerShell on Windows. The command only writes
-that file, so Buzz asks you to allow it when you install. To have Claude Code read the file, add this line to
-`~/.claude/CLAUDE.md`:
+Every 3 hours, your own Claude Code reads the current memory and up to 150,000 new bytes of the log, starting
+at the byte offset in `~/.claude/buzz/curate.cursor`. With tools disabled, it rewrites `~/.claude/buzz/buzz-memory.md`
+to keep decisions, preferences, open asks and live context. Company rules appear as proposals for your approval.
+Only the Claude Code call on your own account sends this content off your computer.
+
+Buzz asks permission to run local commands. Appending uses PowerShell on Windows and `sh` on macOS or Linux.
+Curation needs `sh` (such as Git for Windows' shell) and a signed-in Claude Code CLI. Without them, logging
+continues. The plugin replaces plain @ signs in Buzz text and memory with ＠ to prevent accidental file imports.
+
+In `~/.claude/CLAUDE.md`, add the following line or replace the previous Buzz import with it. Import only the
+curated memory. The raw log stays separate and the plugin leaves the old file untouched.
 
 ```
-@~/.claude/buzz/buzz.md
+@~/.claude/buzz/buzz-memory.md
 ```
 
 Install link:
@@ -155,7 +160,7 @@ Install link:
 
 ## Tests
 
-`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads, the marking of others' lines, the byte cap and the commands' input limit.
+`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads, reply labels, append limits, retries and curation timing.
 
 ## Installing without a link
 
