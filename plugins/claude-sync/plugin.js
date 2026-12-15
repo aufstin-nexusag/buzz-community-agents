@@ -15,6 +15,8 @@
 // runs as a declared process instead. Only the memory belongs in
 // ~/.claude/CLAUDE.md:
 //   @~/.claude/buzz/buzz-memory.md
+// Buzz starts a plugin when it loads or installs a new revision: after turning
+// this one off and on again, it runs from the next Buzz start.
 export const inject = ["relay", "host"];
 
 const DAYS = 7;
