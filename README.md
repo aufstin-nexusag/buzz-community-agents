@@ -149,30 +149,42 @@ Every 3 hours, while new lines wait, the plugin starts its `curate` process: you
 (`claude -p --setting-sources "" --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers, and
 none of your settings, hooks or CLAUDE.md files), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your
 own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads
-(a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart. A
-second call, with the same flags, gets only that answer and moves any rule left outside "For Nexus OS (ask me
-first)" into that section; a single-purpose call does this more reliably than the long prompt alone. Its answer
-replaces the memory only if it has the
-file's heading and all five sections in order, nothing but list items after the last one, stays under 20 KB, and the
-file still matches the copy Claude was given (`buzz-memory.base`, the memory as the last curation read it); if you
-edited it meanwhile, your edit stays and the next sync curates again from it. That checks the file's shape, not
-its content: the prompt tells Claude to treat the log as data. One code fence around the whole answer is removed
-first. A failed or unusable answer keeps the memory and the waiting lines for the next try, and each try after an
-unusable answer takes half as many lines (down to an eighth), so one hard stretch of the log can't stop the memory. After each curation, `buzz-log.cursor` names the last message it covered; if Buzz
-loses the plugin's stored data, the waiting lines are read back from the log after that message. At most 400,000
-bytes of lines wait for curation: past that, the oldest wait in the log only.
+(a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart.
+A second call with the same flags, on Opus (Sonnet if Opus fails), gets only that answer and moves any rule left
+outside "For Nexus OS (ask me first)" into that section; a single-purpose call does this more reliably than the long
+prompt alone. Its answer replaces the memory only if it has the file's heading and all five sections in order,
+nothing but list items after the last one, stays under 20 KB, and the file still matches the copy Claude was given
+(`buzz-memory.base`, the memory as the last curation read it); if you edited it meanwhile, your edit stays and the
+next sync curates again from it. That checks the file's shape, not its content: the prompt tells Claude to treat the
+log as data. One code fence around the whole answer is removed first.
+
+A failed or unusable answer keeps the memory and the waiting lines for the next try, 3 hours later. Each try after a
+failure takes half as many lines, down to an eighth, in whole threads (a thread bigger than that goes alone). If
+Claude still answers unusably three more times on that smallest helping, those lines are skipped: they stay in the
+log but not in the memory, and Buzz's console says so. A Claude that can't answer at all (signed out, offline) skips
+nothing; its lines wait. An answer whose only fault is being over 20 KB is followed, on the next sync, by a pass that
+gives Claude only the memory and asks it to cut the file under 12,000 characters, dropping what is resolved and
+the oldest lines first; the waiting lines follow after it. After each curation, `buzz-log.cursor` names the last
+message it covered; if Buzz loses the plugin's stored data, the waiting lines are read back from the log after that
+message. At most 400,000 bytes of lines wait for curation: past that, the oldest wait in the log only.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
-so a piece whose append missed Buzz's deadline isn't written twice. If the log has a piece's heading but not its
-last lines (an append cut off while writing), its messages stay unlogged in the plugin's records and the next sync
-appends the ones the log lacks; a message cut off in the middle of its first line stays cut short. A log that doesn't
-end in a line break gets one before the next piece. A command Buzz kills can leave `.piece.tmp`, `.waiting.tmp` or
-`buzz-memory.md.tmp` in `~/.claude/buzz` until its next run, which removes or replaces it. The memory keeps decisions, preferences, open asks and live context. Rules appear only as
-proposals for your approval: who may, must or should do something, how things are approved, counted, reported or
-filed, what a word means, and every setting or way of working of an agent or desk (who may wake, use or edit it,
-whom it serves, its schedule, routes and hand-offs, how it answers or retries). What an agent did or found on a
-given day is a fact and stays in live context. Only those two Claude Code calls, on your own account, send this content off your computer.
+so a piece whose append missed Buzz's deadline isn't written twice. If the log has a piece's heading but not all of
+its last message (an append cut off while writing), its messages stay unlogged in the plugin's records, the next
+sync reads the waiting lines back from the log and then appends the messages the log lacks, so curation sees each
+message once. A message cut off after its id stays cut short in the log. A log that doesn't end in a line break gets
+one before the next piece. Control characters other than tabs and line breaks are dropped from message text. A
+command Buzz kills can leave `.piece.tmp`, `.piece.tmp.tail`, `.waiting.tmp`, `buzz-log.cursor.tmp` or
+`buzz-memory.md.tmp` in `~/.claude/buzz` until its next run, which removes or replaces it.
+
+The memory keeps decisions, preferences, open asks and live context. Rules appear only under "For Nexus OS (ask me
+first)", each once, as a "Proposal:" or a "Decide:" for your approval: who may, must or should do something, how
+things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
+or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
+retries). A line elsewhere about a rule still open names only what is undecided and points there. What an agent did
+or found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send
+this content off your computer.
 
 Buzz asks you to allow its commands (appending, listing which message ids the log holds, writing the memory and
 the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one

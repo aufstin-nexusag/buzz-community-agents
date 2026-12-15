@@ -10,7 +10,8 @@
 // tools, no MCP servers, and no settings, hooks or CLAUDE.md files of any kind:
 // --setting-sources "") reads the current buzz-memory.md from disk, gets the
 // lines appended since the last curation; a second call with the same flags
-// then only moves rules left outside "For Nexus OS" into it. That answer
+// (Opus, else Sonnet) then only moves rules left outside "For Nexus OS" into
+// it. That answer
 // replaces buzz-memory.md if it has the file's heading and sections and you
 // didn't edit the file meanwhile. buzz-log.cursor names the last curated message, so lost
 // storage can rebuild the waiting lines from the log. A host command must
@@ -34,6 +35,10 @@ const CURATE_INPUT_BYTES = 150000; // new log lines per curation; the rest waits
 const PENDING_MAX_BYTES = 400000; // uncurated lines kept for curation; the log file keeps everything
 const MEMORY_MAX_BYTES = 20000;
 const CURATE_TIMEOUT_MS = 10 * 60 * 1000;
+// Failed answers in a row before the helping stops halving (an eighth), and the count at which a stretch still
+// answered unusably on that smallest helping is left to the log: three more such answers.
+const HALVINGS = 3;
+const SKIP_AFTER = 6;
 const PAGE = 500; // events per Buzz read; a full page means older ones may wait
 const PAGES = 20;
 const ID_CHARS = 12; // the message id at the start of each log line
@@ -70,11 +75,16 @@ my decision about an agent, and when someone only reports it. A Decisions line a
 <agent>" or "I changed <agent>'s instructions" and ends at the agent's name. Preferences hold only how I like to work
 myself, never how an agent or a tool works. An open ask about a rule says only what is undecided and "(see For
 Nexus OS)". Facts about what happened are not rules and stay where they belong: what an agent did, found or answered
-in a given run, and on which day, is Live context. Put each rule once, as a one-line proposal under "For Nexus OS
-(ask me first)", for me to approve before anyone files it in Nexus OS with propose_context_change; definitions and
-policies go there too. My DM answers go to the company brain only on my yes. Before you answer, read every line
+in a given run, and on which day, is Live context. Put each rule once under "For Nexus OS (ask me first)", as one
+line whose text starts "Proposal:" (or "Decide:" for a question it leaves open), for me to approve before anyone
+files it in Nexus OS with propose_context_change; definitions and policies go there too. My DM answers go to the company brain only on my yes. Before you answer, read every line
 outside "For Nexus OS (ask me first)" and move any rule you find there. Never write a plain @ (write ＠). Keep the
 file under 12,000 characters. If nothing new matters, return the current file, with any rule moved.`;
+
+// Added to the note, with no log lines, after an answer over MEMORY_MAX_BYTES.
+const TRIM_NOTE = `My memory file has grown too long: your last answer was over 20,000 bytes and wasn't used. There are no new
+log lines this time. Return the file cut to under 12,000 characters: drop what is resolved first, then the oldest
+Live context lines, then the oldest For Nexus OS lines. Everything else above still holds.`;
 
 const HEX = /^[0-9a-f]{64}$/;
 const bytes = (text) => new TextEncoder().encode(text).length;
@@ -112,7 +122,8 @@ function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now
     const messages = list.map((event) => {
       const yours = event.pubkey === viewer;
       const who = yours ? "You" : `them (${safe(oneLine(nameOf(event.pubkey))).slice(0, 60)}, ${safe(oneLine(event.pubkey)).slice(0, 8)})`;
-      let text = safe(String(event.content || "").trim());
+      // Control characters other than tabs and line breaks go: a NUL makes grep read the log as binary.
+      let text = safe(String(event.content || "").replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").trim());
       if (text.length > MAX_TEXT) text = `${text.slice(0, MAX_TEXT)} …`;
       // Every line break Markdown honours, so no text can start a line of its own.
       const [first, ...rest] = text.split(LINE_BREAK);
@@ -204,38 +215,53 @@ function blockEnds(text) {
   return ends;
 }
 
-/** The longest start of `text` that ends between blocks and stays under `limit` bytes, so a curation never starts
- * mid-thread: a cut before a thread's "(continued)" block only when no other cut fits; failing that, whole lines. */
-function headBlocks(text, limit) {
+/** Whether the block after `at` is the "(continued)" part of the thread before it, looking past any piece headings
+ * ("## ..."): a long thread's next part may start a new piece. */
+function continuesAt(text, at) {
+  let k = at;
+  while (text.startsWith("## ", k) && text.indexOf("\n\n", k) !== -1) k = text.indexOf("\n\n", k) + 2;
+  const nl = text.indexOf("\n", k);
+  const next = text.slice(k, nl === -1 ? text.length : nl);
+  return next.startsWith("### ") && next.endsWith(" (continued)");
+}
+
+/** The longest start of `text` that ends between blocks, holds a message and stays under `limit` bytes, so a curation
+ * never starts mid-thread nor spends a Claude call on headings alone: a cut before a thread's "(continued)" block
+ * only when no other cut fits; failing that, whole lines, or "" with `lines` false. */
+function headBlocks(text, limit, lines = true) {
   let end = 0;
   let clean = 0;
-  const lineAt = (k) => text.slice(k, text.indexOf("\n", k) === -1 ? text.length : text.indexOf("\n", k));
+  const first = text.search(/(^|\n)- /);
   for (const [at, size] of blockEnds(text)) {
     if (size > limit) break;
+    if (first === -1 || at <= first) continue;
     end = at;
-    // Look past any piece headings ("## ..."): the thread after them may be the same thread's next part.
-    let k = at;
-    while (text.startsWith("## ", k) && text.indexOf("\n\n", k) !== -1) k = text.indexOf("\n\n", k) + 2;
-    const next = lineAt(k);
-    if (!(next.startsWith("### ") && next.endsWith(" (continued)"))) clean = at;
+    if (!continuesAt(text, at)) clean = at;
   }
-  // A clean cut that holds no message (only a piece heading) would spend a Claude call on nothing.
-  const cut = clean && /\n- /.test(text.slice(0, clean)) ? clean : end;
-  return cut ? text.slice(0, cut) : headLines(text, limit);
+  const cut = clean || end;
+  return cut ? text.slice(0, cut) : lines ? headLines(text, limit) : "";
+}
+
+/** The first block of `text` that holds a message, with the headings before it, whatever its size (a log piece is
+ * under 60 KB): what a smaller helping takes when no whole block fits it. */
+function firstBlock(text) {
+  const first = text.search(/(^|\n)- /);
+  const hit = first === -1 ? null : blockEnds(text).find(([at]) => at > first);
+  return hit ? text.slice(0, hit[0]) : "";
 }
 
 /** Claude's answer as the new memory file, or null unless its first line is MEMORY_TITLE, it has every one of
  * MEMORY_SECTIONS as a line of its own in order, nothing but list items (and their indented lines) follows the last
- * one, and it fits MEMORY_MAX_BYTES. This checks the shape only: an answer that keeps the shape is written, so what
+ * one, and it fits `max` bytes. This checks the shape only: an answer that keeps the shape is written, so what
  * reaches the memory depends on the prompt and on Claude treating the log as data. */
-function memoryFrom(answer) {
+function memoryFrom(answer, max = MEMORY_MAX_BYTES) {
   let raw = String(answer || "").replace(/\r\n?/g, "\n").trim();
   // One code fence around the whole answer is a common wrapper, not content.
   const fenced = raw.match(/^```[a-z]*\n([\s\S]*)\n```$/);
   if (fenced) raw = fenced[1].trim();
   const text = safe(raw);
   const lines = text.split("\n");
-  if (lines[0] !== MEMORY_TITLE || bytes(text) + 1 > MEMORY_MAX_BYTES) return null;
+  if (lines[0] !== MEMORY_TITLE || bytes(text) + 1 > max) return null;
   let at = 0;
   for (const heading of MEMORY_SECTIONS) {
     at = lines.indexOf(heading, at + 1);
@@ -255,7 +281,7 @@ function fromBlockStart(text) {
   return body.endsWith("\n\n") ? body : body.replace(/\n*$/, "\n\n");
 }
 
-export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, memoryFrom, fromBlockStart };
+export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, firstBlock, memoryFrom, fromBlockStart };
 
 export function apply(ctx) {
   // Per start, not per module: Buzz may start the same loaded module again (turned off and on), and a problem that
@@ -270,6 +296,7 @@ export function apply(ctx) {
   const SEEN = "nexus.claude-sync.seen.v1"; // host -> event id -> created_at (seconds)
   const CURATED = "nexus.claude-sync.curated.v1"; // last attempt (milliseconds), shared across communities
   const FAILS = "nexus.claude-sync.fails.v1"; // curations in a row whose answer wasn't usable
+  const TRIM = "nexus.claude-sync.trim.v1"; // "1": the last answer was over MEMORY_MAX_BYTES, so shorten the memory next
   const PENDING = "nexus.claude-sync.pending.v1"; // log text appended since the last curation took it
   const UNSENT = "nexus.claude-sync.unsent.v1"; // host -> the piece whose append hasn't said ok yet: {text, entries}
   const LOCK = "nexus.claude-sync.lock.v1"; // "<owner> <ms>": the copy of the plugin whose sync is running
@@ -381,9 +408,15 @@ export function apply(ctx) {
     save(UNSENT, JSON.stringify(unsent));
     const out = (await runOut("append", piece.text)) ?? "";
     if (/\bpartial\b/.test(out)) {
-      // The log has this piece's heading but not its last line: an append was cut off while writing. Its messages
-      // stay unseen, so the next sync's ids check logs the ones that are missing; curation gets this text now.
-      addPending(piece.text);
+      // The log has this piece's heading but not all of its last message: an append was cut off while writing. Its
+      // messages stay unseen, so the next sync's ids check logs the ones that are missing. The waiting lines are read
+      // back from the log first (after buzz-log.cursor), so curation gets each message once, as the log holds it.
+      pendingKnown = false;
+      try {
+        localStorage.removeItem(PENDING);
+      } catch {
+        // This page rebuilds them anyway; another start would curate from its stored lines.
+      }
       delete unsent[host];
       save(UNSENT, JSON.stringify(unsent));
       return false;
@@ -422,6 +455,21 @@ export function apply(ctx) {
     save(PENDING, pending);
   }
 
+  /** Takes `chunk` off the waiting lines and moves buzz-log.cursor to its last message, so lost storage rebuilds only
+   * what still waits; with lines left, the next sync curates them rather than waiting 3 hours (a first week's backfill
+   * is often more than one helping). */
+  async function release(chunk) {
+    const last = [...chunk.matchAll(/^- ([0-9a-f]{12}) /gm)].pop();
+    if (last && !(await run("cursor", last[1]))) warnOnce("couldn't write ~/.claude/buzz/buzz-log.cursor");
+    pending = String(load(PENDING, pending));
+    if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
+    save(PENDING, pending);
+    if (pending) {
+      curatedAt = 0;
+      save(CURATED, 0);
+    }
+  }
+
   /** At most every CURATE_EVERY_MS, while lines wait: the "curate" process (claude -p with no tools) gets buzz-memory.md
    * as it is on disk (the process reads it), then the prompt and the oldest waiting lines from here; a usable answer
    * replaces buzz-memory.md and frees those lines. */
@@ -435,14 +483,27 @@ export function apply(ctx) {
     curating = true;
     curatedAt = Date.now();
     save(CURATED, curatedAt);
-    // After unusable answers the next tries take a half, then a quarter, then an eighth of the usual helping, so one
-    // hard chunk can't stop the memory for good. Pieces are under 60 KB, so a whole block always fits; the fallback
-    // only guards against a stuck cursor.
-    const fails = Math.min(3, Number(load(FAILS, 0)) || 0);
-    const chunk = headBlocks(pending, CURATE_INPUT_BYTES / 2 ** fails) || headBlocks(pending, CURATE_INPUT_BYTES) || pending;
-    const failed = (text) => {
-      save(FAILS, fails + 1);
-      warnOnce(text);
+    // After an answer over MEMORY_MAX_BYTES, a pass that only shortens the memory: no log lines, nothing freed.
+    const trim = String(load(TRIM, "")) === "1";
+    // After failed answers the next tries take a half, then a quarter, then an eighth of the usual helping, in whole
+    // blocks (a block bigger than that goes alone; log pieces are under 60 KB). The last fallbacks only guard against
+    // a log without blank lines.
+    const fails = Number(load(FAILS, 0)) || 0;
+    const helping = CURATE_INPUT_BYTES / 2 ** Math.min(HALVINGS, fails);
+    const chunk = trim ? "" : headBlocks(pending, helping, false) || firstBlock(pending) || headBlocks(pending, CURATE_INPUT_BYTES) || pending;
+    const failed = async (code, text) => {
+      // A Claude that couldn't answer at all (not signed in, offline) only halves the helping; answers it gave but
+      // that weren't usable count on past HALVINGS, and SKIP_AFTER of them leave this stretch to the log. A failed
+      // trim pass is simply tried again later.
+      if (trim) return warnOnce(text);
+      const count = code === 0 ? fails + 1 : Math.min(HALVINGS, fails + 1);
+      if (code === 0 && chunk && count >= SKIP_AFTER) {
+        save(FAILS, 0);
+        warnOnce(`curation skipped ${bytes(chunk)} bytes of log lines after ${count} unusable answers in a row; they stay in ~/.claude/buzz/buzz-log.md only`);
+        return release(chunk);
+      }
+      save(FAILS, count);
+      return warnOnce(text);
     };
     let out = "";
     let err = "";
@@ -459,10 +520,18 @@ export function apply(ctx) {
         },
       });
       timer = setTimeout(() => proc.kill(), CURATE_TIMEOUT_MS);
-      await proc.end(`\n=== NOTE ===\n${CURATE_PROMPT}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
+      const note = trim ? `${CURATE_PROMPT}\n\n${TRIM_NOTE}` : CURATE_PROMPT;
+      await proc.end(`\n=== NOTE ===\n${note}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
       const code = await proc.exited;
       const next = code === 0 ? memoryFrom(out) : null;
-      if (!next) return failed(`curation gave no usable memory (exit ${code}${err.trim() ? `: ${err.trim().slice(-300)}` : ""})`);
+      if (!next && code === 0 && !trim && memoryFrom(out, Infinity)) {
+        // Usable but too long: no helping size fixes that, so the next sync asks Claude only to shorten the memory.
+        save(TRIM, 1);
+        curatedAt = 0;
+        save(CURATED, 0);
+        return warnOnce("curation's answer was over 20 KB; the next sync asks Claude to shorten buzz-memory.md");
+      }
+      if (!next) return await failed(code, `curation gave no usable memory (exit ${code}${err.trim() ? `: ${err.trim().slice(-300)}` : ""})`);
       const wrote = (await runOut("memory", next)) ?? "";
       if (/\bchanged\b/.test(wrote)) {
         // buzz-memory.md changed while Claude worked (you edited it): keep your edit and the lines, and curate again
@@ -472,19 +541,8 @@ export function apply(ctx) {
         return undefined;
       }
       if (!/\bok\b/.test(wrote)) return warnOnce("couldn't write ~/.claude/buzz/buzz-memory.md");
-      save(FAILS, 0);
-      // The last message in the chunk marks where curation got to, so lost storage can rebuild what still waits.
-      const last = [...chunk.matchAll(/^- ([0-9a-f]{12}) /gm)].pop();
-      if (last && !(await run("cursor", last[1]))) warnOnce("couldn't write ~/.claude/buzz/buzz-log.cursor");
-      pending = String(load(PENDING, pending));
-      if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
-      save(PENDING, pending);
-      // Lines still waiting (a first week's backfill is often more than one helping): the next sync curates them,
-      // rather than leaving the newest days out of the memory for 3 hours.
-      if (pending) {
-        curatedAt = 0;
-        save(CURATED, 0);
-      }
+      save(trim ? TRIM : FAILS, 0);
+      await release(chunk);
     } catch (reason) {
       warnOnce(`curation failed: ${reason && reason.message ? reason.message : reason}`);
     } finally {
