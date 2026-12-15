@@ -276,6 +276,12 @@ export function apply(ctx) {
       save(MEMORY, memory);
       if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
       save(PENDING, pending);
+      // Lines still waiting (a first week's backfill is often more than one helping): the next sync curates them,
+      // rather than leaving the newest days out of the memory for 3 hours.
+      if (pending) {
+        curatedAt = 0;
+        save(CURATED, 0);
+      }
     } catch (reason) {
       warnOnce(`curation failed: ${reason && reason.message ? reason.message : reason}`);
     } finally {
