@@ -164,8 +164,9 @@ content: the prompt tells Claude to treat the log as data. One code fence around
 A failed or unusable answer keeps the memory and the waiting lines for the next try, 3 hours later. Each try after a
 failure takes half as many lines, down to an eighth, in whole threads (a thread bigger than that goes alone, and one bigger than a log piece, about 60 KB, one logged
 part at a time). An
-answer that is empty, isn't the file's shape, or runs past 160,000 characters (both answers together) is unusable;
-if Claude still answers unusably three more times on that smallest helping, those lines are skipped: they stay in the
+answer that is empty or isn't the file's shape is unusable. Output past 160,000 characters (both answers together)
+is stopped there: a complete first answer is then used alone, as after the 10-minute limit, and otherwise the
+output is unusable. If Claude still answers unusably three more times on that smallest helping, those lines are skipped: they stay in the
 log but not in the memory, and Buzz's console says so. A Claude that can't answer at all (signed out, offline: the
 process exits with an error) skips nothing; its lines wait, even if Claude errors on the same lines every time,
 since a sign-out or an outage looks the same: curation then retries them every 3 hours and Buzz's console shows
@@ -181,12 +182,13 @@ the next 400,000 bytes after `buzz-log.cursor` back from it, so a backfill of an
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged before it appends anything else, whichever community the piece came
 from, so the waiting lines keep the log's order; and the append commands skip a piece whose heading is already in the log,
-so a piece whose append missed Buzz's deadline isn't written twice (the command answers "had"). If the log has a
+so a piece whose append missed Buzz's deadline isn't written twice (the command answers "had"), and its messages
+reach curation once, also when the waiting lines were read back from the log while it waited. If the log has a
 piece's heading but not all of its last message (an append cut off while writing), its messages stay unlogged in
 the plugin's records, the next sync reads the waiting lines back from the log and then appends the messages the log
 lacks, so curation sees each message once. A message cut off after its id stays cut short in the log. A message
 is logged whole up to 8,000 characters (an emoji counts as one, however many code points it takes) and 32,000
-bytes; a longer one is cut between characters at whichever limit it reaches first, ending in "…". Text in most
+bytes as sent (an at sign counts as the one byte it was, though the log writes it as ＠); a longer one is cut between characters at whichever limit it reaches first, ending in "…". Text in most
 languages stays under 32,000 bytes at 8,000 characters; a message mostly of emoji can reach the byte limit first.
 Names of people, channels and communities are cut between characters too. A log that doesn't end in a line break
 gets one before the next piece. Control characters other than tabs and line breaks are dropped from message text. A
@@ -202,9 +204,10 @@ or desk (who may wake, use or edit it, what it is for, its schedule, routes and 
 retries). A rule that an agent, a person or a document reports in a line about what happened moves there too, and so does
 what an answered approval says someone may do or how a tool now works, and a setting or access reported as
 switched on or off, enabled, disabled or granted (the line keeps only that it happened); a line Claude isn't sure
-about moves.
-Each rule carries the date and channel of the earliest line that states it (for an agent's setting, the
-message that set it, not a later reply that shows it at work), copied from that line. A line
+about moves. A line about answered or closed approvals names each by its number only, not by what it was about.
+Each rule carries one date (never a range) and the channel of the earliest line that states it (for an agent's setting, the
+message that set it, not a later reply that shows it at work), copied from that line; rules from different lines keep lines of their own unless they state the same setting
+(a later change to an agent, such as a pause, is a line of its own). A line
 elsewhere about a rule still open names only what is undecided and points there. If you edit the memory, keep that
 last section to "- " items: an answer with any other line after its last heading isn't used. What an agent did or
 found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send

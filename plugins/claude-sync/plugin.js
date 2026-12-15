@@ -30,8 +30,8 @@ const ROOT_DAYS = 30; // a reply today in a thread you last wrote in up to this 
 const LOCK_MS = 5 * 60 * 1000; // one sync at a time across copies of the plugin (an update mid-sync, two windows); a
 // running sync renews it at every read and command, so only a copy that died mid-sync leaves it, for at most this long
 // Characters of one message as people see them (an emoji is one, however many code points it takes), and its UTF-8
-// bytes; a longer one is cut between characters with "…". With line prefixes a message stays under 50 KB, so one
-// always fits a piece.
+// bytes as sent, before each @ becomes ＠; a longer one is cut between characters with "…". With line prefixes and
+// those 3-byte signs a message stays under 57 KB, so one always fits a piece.
 const MAX_TEXT = 8000;
 const MAX_TEXT_BYTES = 32000;
 const APPEND_BYTES = 60000; // Leave room under the manifest commands' 65536-byte input limit.
@@ -79,7 +79,8 @@ may, must or should do something, or who handles or owns a kind of work (even wh
 something is approved, counted, reported or filed; or what a word means. The answer to an approval or a request about
 access (a person's access to a system, channel or repo; an agent's scopes, keys or apps) is a rule too, even when a
 line reports it as answered or closed on a day. A line that reports approvals answered or closed keeps only their
-numbers, whether each was done, dropped or not needed, and "(see For Nexus OS)"; what an answer says anyone may do,
+numbers, whether each was done, dropped or not needed, and "(see For Nexus OS)", never what an item was about or its
+commit or deployment ("Approvals 6 and 10 done, 11 not needed (see For Nexus OS)"); what an answer says anyone may do,
 or how a tool or agent now works, moves there. So does a setting or access reported as something switched on or off,
 enabled, disabled, granted, refused or removed: it goes there as what is now so, and the other line keeps only that it
 happened. For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
@@ -92,11 +93,11 @@ Nexus OS)". Facts about what happened are not rules and stay where they belong: 
 in a given run, and on which day, is Live context. Put each rule once under "For Nexus OS (ask me first)", as one
 line whose text starts "Proposal:" (or "Decide:" for a question it leaves open), for me to approve before anyone
 files it in Nexus OS with propose_context_change; definitions and policies go there too. Each line there starts with
-the date and channel copied from the message line that states its rule: the earliest such message, and for an
+one date (never a range) and the channel, copied from the message line that states its rule: the earliest such message, and for an
 agent's setting the message that set it, never a later reply in which that agent or anyone else works that way or
 reports it. A rule already in the memory keeps its date and channel. Rules from different log lines share a line only when
 they state the same setting or step: two lines that do (an agent's wake list in a Proposal and a Decide, say) become
-one, a Decide while it is open.
+one, a Decide while it is open. A later change to an agent's settings (paused on another day, say) is a line of its own.
 Every line in that last section is a "- " item. My DM answers go to the company brain only on my yes. Before you answer, read every line
 outside "For Nexus OS (ask me first)" and move any rule you find there; when unsure whether a line, or part of one,
 states a rule, treat it as one and move it. Never write a plain @ (write ＠). Keep the
@@ -164,7 +165,8 @@ function renderSection({ host, viewer, events, seen = {}, nameOf, channelOf, now
       const yours = event.pubkey === viewer;
       const who = yours ? "You" : `them (${cut(safe(oneLine(nameOf(event.pubkey))), 60, 240)}, ${safe(oneLine(event.pubkey)).slice(0, 8)})`;
       // Control characters other than tabs and line breaks go: a NUL makes grep read the log as binary.
-      const text = cut(safe(String(event.content || "").replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").trim()), MAX_TEXT, MAX_TEXT_BYTES, " …");
+      // Cut first, so the limits count each @ as sent, not as the 3-byte ＠ it becomes.
+      const text = safe(cut(String(event.content || "").replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").trim(), MAX_TEXT, MAX_TEXT_BYTES, " …"));
       // Every line break Markdown honours, so no text can start a line of its own.
       const [first, ...rest] = text.split(LINE_BREAK);
       const more = rest.filter((line) => line.trim()).map((line) => (yours ? `  ${line}` : `  > ${line}`));
@@ -463,8 +465,9 @@ export function apply(ctx) {
 
   /** Appends one piece. It is stored first and stays stored until an append says ok, so the next sync sends it again
    * unchanged, and an append that wrote it but missed its deadline finds its first line, doesn't write it twice and
-   * answers "had". `fromLog`: this sync read the waiting lines back from the log, so they already hold such a piece. */
-  async function send(host, piece, fromLog = false) {
+   * answers "had". `piece.inLog`: the waiting lines were read back from the log while the piece was stored, so they
+   * already hold it if the log does; marked on the piece, so a later sync that resends it knows too. */
+  async function send(host, piece) {
     unsent[host] = piece;
     save(UNSENT, JSON.stringify(unsent));
     const out = (await runOut("append", piece.text)) ?? "";
@@ -486,7 +489,7 @@ export function apply(ctx) {
     const community = (seen[host] ??= {});
     for (const [id, at] of piece.entries) community[id] = at;
     save(SEEN, JSON.stringify(seen));
-    if (!(fromLog && /\bhad\b/.test(out))) addPending(piece.text);
+    if (!(piece.inLog && /\bhad\b/.test(out))) addPending(piece.text);
     delete unsent[host];
     save(UNSENT, JSON.stringify(unsent));
     return true;
@@ -619,14 +622,15 @@ export function apply(ctx) {
       const note = trim ? `${CURATE_PROMPT}\n\n${TRIM_NOTE}` : CURATE_PROMPT;
       await proc.end(`\n=== NOTE ===\n${note}\n\n=== NEW BUZZ LOG LINES ===\n${chunk}`);
       const exit = await proc.exited;
-      // Killed for time after the curation call's answer and the mark line (the rule-moving call hung): that answer
-      // stands alone, whatever part of the second one arrived.
-      const firstOnly = timedOut && !overflow && answersOf(out).length === 2;
-      const code = overflow || firstOnly ? 0 : exit; // killed for its size: an answer, just not a usable one
+      // Killed for time or size after the curation call's answer and the mark line (the rule-moving call hung or ran
+      // on): that answer stands alone, whatever part of the second one arrived.
+      const firstOnly = (timedOut || overflow) && answersOf(out).length === 2;
+      const cutOff = overflow && !firstOnly; // killed for its size within the first answer: an answer, not a usable one
+      const code = cutOff || firstOnly ? 0 : exit;
       // The rule-moving call's file when it is usable, else the curation call's own.
       const answers = firstOnly ? answersOf(out).slice(1) : answersOf(out);
       const next = code === 0 ? answers.map((answer) => memoryFrom(answer)).find(Boolean) ?? null : null;
-      if (!next && code === 0 && !overflow && !trim && trims < TRIM_TRIES && answers.some((answer) => memoryFrom(answer, Infinity))) {
+      if (!next && code === 0 && !cutOff && !trim && trims < TRIM_TRIES && answers.some((answer) => memoryFrom(answer, Infinity))) {
         // Usable but too long: the next sync asks Claude only to shorten the memory, and the try after it takes a
         // smaller helping, which adds less.
         save(FAILS, Math.max(fails, Math.min(HALVINGS, fails + 1)));
@@ -699,7 +703,6 @@ export function apply(ctx) {
     const cutoff = since - 86400;
     prune(cutoff);
     const community = (seen[host] ??= {});
-    let fromLog = false;
     // Another copy of the plugin may have handed the waiting lines back to the log.
     if (load(PENDING, null) === null) pendingKnown = false;
     if (!pendingKnown) {
@@ -713,7 +716,16 @@ export function apply(ctx) {
         // released to reach the rest, so later pieces are kept as usual.
         save(MORE, rebuilt.more && pending ? 1 : 0);
         pendingKnown = true;
-        fromLog = true;
+        // A stored piece the log already holds is in these lines now. Marked on the piece, so its resend, in this
+        // sync or a later one, doesn't add it to them a second time when the append answers "had".
+        let marked = false;
+        for (const waiting of Object.values(unsent)) {
+          if (waiting && typeof waiting === "object" && !waiting.inLog) {
+            waiting.inLog = true;
+            marked = true;
+          }
+        }
+        if (marked) save(UNSENT, JSON.stringify(unsent));
       }
     }
     // A piece whose append never said ok goes first, byte for byte, whichever community it is from; until it lands
@@ -721,7 +733,7 @@ export function apply(ctx) {
     // after it but kept ahead of it).
     for (const [from, waiting] of Object.entries(unsent)) {
       if (!waiting || typeof waiting.text !== "string" || !Array.isArray(waiting.entries)) continue;
-      if (!(await send(from, waiting, fromLog))) {
+      if (!(await send(from, waiting))) {
         curate();
         return;
       }
