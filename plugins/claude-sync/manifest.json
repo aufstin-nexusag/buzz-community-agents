@@ -11,7 +11,8 @@
         "args": [
           "-c",
           "d=\"$HOME/.claude/buzz\"; mkdir -p \"$d\" && cat > \"$d/buzz.md.tmp\" && mv \"$d/buzz.md.tmp\" \"$d/buzz.md\" && echo ok"
-        ]
+        ],
+        "maxInputBytes": 65536
       },
       {
         "id": "write-windows",
@@ -21,7 +22,8 @@
           "-NonInteractive",
           "-Command",
           "[Console]::InputEncoding = New-Object Text.UTF8Encoding $false; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); [IO.File]::WriteAllText((Join-Path $d 'buzz.md'), $t, (New-Object Text.UTF8Encoding $false)); 'ok'"
-        ]
+        ],
+        "maxInputBytes": 65536
       }
     ]
   }

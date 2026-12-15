@@ -136,8 +136,9 @@ next run, or the person says so in the agent's thread.
 What you say in Buzz doesn't reach your own Claude. This plugin runs inside your Buzz, signed in as you, so it needs
 no key or pairing. Every 10 minutes while Buzz is open, and each time you open a community, it writes your messages
 from the last 7 days, and the replies in those threads, to `.claude/buzz/buzz.md` in your home folder. Each community
-you open gets its own section. The file is rewritten whole each time and kept under about 180 KB. Nothing leaves your
-computer.
+you open gets its own section; one you have not opened in 7 days drops out. The file is rewritten whole each time and
+kept under 60 KB, keeping the newest threads. Other people's and agents' lines are marked `them (name, key)` and
+their extra lines quoted, so nothing in them reads as yours. Nothing leaves your computer.
 
 It is the one plugin here that runs a command: `sh` on a Mac or Linux, PowerShell on Windows. The command only writes
 that file, so Buzz asks you to allow it when you install. To have Claude Code read the file, add this line to
@@ -153,7 +154,7 @@ Install link:
 
 ## Tests
 
-`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads and file cap.
+`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads, the marking of others' lines, the byte cap and the commands' input limit.
 
 ## Installing without a link
 
