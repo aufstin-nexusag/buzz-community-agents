@@ -149,7 +149,10 @@ Every 3 hours, while new lines wait, the plugin starts its `curate` process: you
 (`claude -p --setting-sources "" --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers, and
 none of your settings, hooks or CLAUDE.md files), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your
 own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads
-(a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart. Its answer replaces the memory only if it has the
+(a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart. A
+second call, with the same flags, gets only that answer and moves any rule left outside "For Nexus OS (ask me
+first)" into that section; a single-purpose call does this more reliably than the long prompt alone. Its answer
+replaces the memory only if it has the
 file's heading and all five sections in order, nothing but list items after the last one, stays under 20 KB, and the
 file still matches the copy Claude was given (`buzz-memory.base`, the memory as the last curation read it); if you
 edited it meanwhile, your edit stays and the next sync curates again from it. That checks the file's shape, not
@@ -169,7 +172,7 @@ end in a line break gets one before the next piece. A command Buzz kills can lea
 proposals for your approval: who may, must or should do something, how things are approved, counted, reported or
 filed, what a word means, and every setting or way of working of an agent or desk (who may wake, use or edit it,
 whom it serves, its schedule, routes and hand-offs, how it answers or retries). What an agent did or found on a
-given day is a fact and stays in live context. Only that Claude Code call, on your own account, sends this content off your computer.
+given day is a fact and stays in live context. Only those two Claude Code calls, on your own account, send this content off your computer.
 
 Buzz asks you to allow its commands (appending, listing which message ids the log holds, writing the memory and
 the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one

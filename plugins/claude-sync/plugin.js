@@ -9,9 +9,10 @@
 // Every 3 hours the manifest's "curate" process (your own Claude Code, with no
 // tools, no MCP servers, and no settings, hooks or CLAUDE.md files of any kind:
 // --setting-sources "") reads the current buzz-memory.md from disk, gets the
-// lines appended since the last curation, and its answer replaces
-// buzz-memory.md if it has the file's heading and sections and you didn't edit
-// the file meanwhile. buzz-log.cursor names the last curated message, so lost
+// lines appended since the last curation; a second call with the same flags
+// then only moves rules left outside "For Nexus OS" into it. That answer
+// replaces buzz-memory.md if it has the file's heading and sections and you
+// didn't edit the file meanwhile. buzz-log.cursor names the last curated message, so lost
 // storage can rebuild the waiting lines from the log. A host command must
 // finish within 5 s and Buzz ends everything it started, so the Claude call
 // runs as a declared process instead. Only the memory belongs in
