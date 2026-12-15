@@ -68,7 +68,8 @@ placeholder line). Keep what helps future work. Drop chatter, greetings, thanks,
 resolved or older than 14 days unless still open. Attribute other people's points to them ("Jim said ...").
 
 Rules never go in Decisions, Preferences, Open asks or Live context, not even as part of a line. A rule says who
-may, must or should do something; how something is approved, counted, reported or filed; or what a word means. For
+may, must or should do something, or who handles or owns a kind of work (even when a wiki or document says it); how
+something is approved, counted, reported or filed; or what a word means. For
 an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
 (wake lists, edit lists, audiences), whom it serves and what it is for, its schedule, home channel, routes and
 hand-offs, and how it answers, formats, retries or handles errors. That holds even when it is my own preference or
@@ -316,16 +317,20 @@ export function apply(ctx) {
       return fallback;
     }
   };
-  try {
-    Object.assign(seen, JSON.parse(localStorage.getItem(SEEN) || "{}"));
-  } catch {
-    // With no usable history the first read backfills the window, less what the log already holds.
+  /** This page's copies of the stored records, read again at each sync (under the lock): another window's sync may
+   * have sent or recorded a piece since. With none, the first read backfills the window, less what the log holds. */
+  function reload() {
+    for (const [records, key] of [[seen, SEEN], [unsent, UNSENT]]) {
+      try {
+        const stored = JSON.parse(localStorage.getItem(key) || "{}");
+        for (const name of Object.keys(records)) delete records[name];
+        Object.assign(records, stored);
+      } catch {
+        // Unreadable: keep this page's copy; the log's ids still keep a message from being written twice.
+      }
+    }
   }
-  try {
-    Object.assign(unsent, JSON.parse(localStorage.getItem(UNSENT) || "{}"));
-  } catch {
-    // The log's ids still keep the messages of a lost piece from being written twice.
-  }
+  reload();
   // No stored waiting lines at all (a first start, or lost storage): the first sync rebuilds them from the log.
   let pendingKnown = load(PENDING, null) !== null;
   let pending = load(PENDING, "");
@@ -468,6 +473,12 @@ export function apply(ctx) {
     if (last && !(await run("cursor", last[1]))) warnOnce("couldn't write ~/.claude/buzz/buzz-log.cursor");
     pending = String(load(PENDING, pending));
     if (pending.startsWith(chunk)) pending = pending.slice(chunk.length);
+    else if (last) {
+      // The 400 KB cap cut the front of the waiting lines meanwhile: drop through the block holding the last message.
+      const at = pending.search(new RegExp(`(^|\\n)- ${last[1]} `));
+      const end = at === -1 ? -1 : pending.indexOf("\n\n", at + 1);
+      if (at !== -1) pending = end === -1 ? "" : pending.slice(end + 2);
+    }
     save(PENDING, pending);
     if (pending) {
       curatedAt = 0;
@@ -541,8 +552,10 @@ export function apply(ctx) {
       const exit = await proc.exited;
       const code = overflow ? 0 : exit; // killed for its size: an answer, just not a usable one
       const next = code === 0 ? memoryFrom(out) : null;
-      if (!next && code === 0 && !trim && trims < TRIM_TRIES && memoryFrom(out, Infinity)) {
-        // Usable but too long: no helping size fixes that, so the next sync asks Claude only to shorten the memory.
+      if (!next && code === 0 && !overflow && !trim && trims < TRIM_TRIES && memoryFrom(out, Infinity)) {
+        // Usable but too long: the next sync asks Claude only to shorten the memory, and the try after it takes a
+        // smaller helping, which adds less.
+        save(FAILS, Math.min(HALVINGS, fails + 1));
         save(TRIM, 1);
         curatedAt = 0;
         save(CURATED, 0);
@@ -558,8 +571,13 @@ export function apply(ctx) {
         return undefined;
       }
       if (!/\bok\b/.test(wrote)) return warnOnce("couldn't write ~/.claude/buzz/buzz-memory.md");
-      save(trim ? TRIM : FAILS, 0);
-      save(TRIMS, 0);
+      // Only a written curation of log lines resets the trim passes, so over-size answers and good trim passes can't
+      // take turns for good: after TRIM_TRIES, an over-size answer counts as unusable.
+      if (trim) save(TRIM, 0);
+      else {
+        save(FAILS, 0);
+        save(TRIMS, 0);
+      }
       await release(chunk);
     } catch (reason) {
       warnOnce(`curation failed: ${reason && reason.message ? reason.message : reason}`);
@@ -581,6 +599,7 @@ export function apply(ctx) {
   }
 
   async function syncOnce() {
+    reload();
     const state = ctx.relay.snapshot();
     const session = state && state.status === "ready" ? state.session : null;
     const viewer = (state && (state.viewer || (session && session.viewer))) || "";

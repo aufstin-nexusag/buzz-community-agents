@@ -142,8 +142,9 @@ from other people and agents as `them (name, key)` and quotes their extra lines.
 first 12 characters of the message's id. Before appending, the plugin asks the log which of the new messages it
 already holds and leaves those out, so a message is logged once even if Buzz loses the plugin's stored data. A
 thread too long for one append is split between messages under a repeated heading. Reads page back past 500
-messages. Copies of the plugin take turns through a lock in Buzz's storage (an update mid-sync, say); two Buzz
-windows starting a sync in the same instant could still both pass it and log a message twice.
+messages. Copies of the plugin take turns through a lock in Buzz's storage (an update mid-sync, two windows) and
+read its records again at each sync; two Buzz windows starting a sync in the same instant could still both pass it
+and log a message twice.
 
 Every 3 hours, while new lines wait, the plugin starts its `curate` process: your own Claude Code
 (`claude -p --setting-sources "" --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers, and
@@ -152,7 +153,9 @@ own edits to it stay) and up to 150,000 bytes of the lines appended since the la
 (a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart.
 A second call with the same flags, on Opus (Sonnet if Opus fails), gets only that answer and moves any rule left
 outside "For Nexus OS (ask me first)" into that section, merging lines that state the same rule; a single-purpose
-call does this more reliably than the long prompt alone. If both fail, the first answer is used as it is. Its answer replaces the memory only if it has the file's heading and all five sections in order,
+call does this more reliably than the long prompt alone. If that call fails, or its answer doesn't start with the
+memory's title, the first answer is used as it is. The answer replaces the memory only if it has the file's heading
+and all five sections in order,
 nothing but list items after the last one, stays under 20 KB, and the file still matches the copy Claude was given
 (`buzz-memory.base`, the memory as the last curation read it); if you edited it meanwhile, your edit stays and the
 next sync curates again from it. That checks the file's shape, not its content: the prompt tells Claude to treat the
@@ -165,15 +168,15 @@ unusably three more times on that smallest helping, those lines are skipped: the
 memory, and Buzz's console says so. A Claude that can't answer at all (signed out, offline: the process exits with an
 error) skips nothing; its lines wait. An answer whose only fault is being over 20 KB is followed, on the next sync,
 by a pass that gives Claude only the memory and asks it to cut the file under 12,000 characters, dropping what is
-resolved and the oldest lines first; the waiting lines follow after it. After three such passes fail, an answer
-over 20 KB counts as unusable, until a memory is written again. After each curation, `buzz-log.cursor` names the last
+resolved and the oldest lines first, and the next try at the waiting lines takes a smaller helping. Three such
+passes at most: after that, until a curation of log lines is written, an answer over 20 KB counts as unusable. After each curation, `buzz-log.cursor` names the last
 message it covered; if Buzz loses the plugin's stored data, the waiting lines are read back from the log after that
 message. At most 400,000 bytes of lines wait for curation: past that, the oldest wait in the log only.
 
 Each appended piece's heading carries a tag, and the plugin stores the piece until an append says ok. The next sync
 sends an unconfirmed piece again unchanged, and the append commands skip a piece whose heading is already in the log,
-so a piece whose append missed Buzz's deadline isn't written twice (the command answers "had"). If the log has a piece's heading but not all of
-its last message (an append cut off while writing), its messages stay unlogged in the plugin's records, the next
+so a piece whose append missed Buzz's deadline isn't written twice (the command answers "had"). If the log has a
+piece's heading but not all of its last message (an append cut off while writing), its messages stay unlogged in the plugin's records, the next
 sync reads the waiting lines back from the log and then appends the messages the log lacks, so curation sees each
 message once. A message cut off after its id stays cut short in the log. A log that doesn't end in a line break gets
 one before the next piece. Control characters other than tabs and line breaks are dropped from message text. A
@@ -181,19 +184,19 @@ command Buzz kills can leave `.piece.tmp`, `.piece.tmp.tail`, `.waiting.tmp`, `b
 `buzz-memory.md.tmp` in `~/.claude/buzz` until its next run, which removes or replaces it.
 
 The memory keeps decisions, preferences, open asks and live context. Rules appear only under "For Nexus OS (ask me
-first)", each once, as a "Proposal:" or a "Decide:" for your approval: who may, must or should do something, how
-things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
+first)", each once, as a "Proposal:" or a "Decide:" for your approval: who may, must or should do something, who
+handles or owns a kind of work (even as a wiki says it), how things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
 or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
 retries). A line elsewhere about a rule still open names only what is undecided and points there. If you edit the
-memory, keep that last section to "- " items: an answer with any other line after its last heading isn't used. What an agent did
-or found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send
+memory, keep that last section to "- " items: an answer with any other line after its last heading isn't used.
+What an agent did or found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send
 this content off your computer.
 
 Buzz asks you to allow its commands (appending, listing which message ids the log holds, writing the memory and
 the cursor, and reading the waiting lines back: PowerShell on Windows, `sh` on macOS or Linux) and its one
 background process (`sh`, which finds `claude` and runs it). A host command must finish within 5 seconds, which a
-Claude call can't, so curation runs as a declared process. Curation needs `sh` (on Windows, Git for Windows' shell)
-and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every at sign in Buzz text and in
+Claude call can't, so curation runs as a declared process. Curation needs `sh` (on Windows, Git for Windows' shell,
+which then uses your profile folder as the PowerShell commands do) and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every at sign in Buzz text and in
 the memory as ＠, so nothing becomes a file import.
 
 In our tests, turning the plugin off and on again under Settings, Plugins didn't start it again in the same Buzz
