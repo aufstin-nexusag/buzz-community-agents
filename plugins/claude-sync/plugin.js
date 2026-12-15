@@ -77,8 +77,9 @@ Rules never go in Decisions, Preferences, Open asks or Live context, not even as
 may, must or should do something, or who handles or owns a kind of work (even when a wiki or document says it); how
 something is approved, counted, reported or filed; or what a word means. The answer to an approval or a request about
 access (a person's access to a system, channel or repo; an agent's scopes, keys or apps) is a rule too, even when a
-line reports it as answered or closed on a day: that line keeps only which approval was answered and "(see For Nexus
-OS)". For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
+line reports it as answered or closed on a day. A line that reports approvals answered or closed keeps only their
+numbers, whether each was done, dropped or not needed, and "(see For Nexus OS)"; what an answer says anyone may do,
+or how a tool or agent now works, moves there. For an agent or desk, every setting and every way it works is a rule: who may wake, use or edit it or approve through it
 (wake lists, edit lists, audiences), whom it serves and what it is for, its schedule, home channel, routes and
 hand-offs, and how it answers, formats, retries or handles errors. That holds even when it is my own preference or
 my decision about an agent, and when someone only reports it. A Decisions line about an agent says only "I created
@@ -88,11 +89,13 @@ Nexus OS)". Facts about what happened are not rules and stay where they belong: 
 in a given run, and on which day, is Live context. Put each rule once under "For Nexus OS (ask me first)", as one
 line whose text starts "Proposal:" (or "Decide:" for a question it leaves open), for me to approve before anyone
 files it in Nexus OS with propose_context_change; definitions and policies go there too. Each line there starts with
-the date and channel of the log line its rule came from, and rules from different log lines share a line only when
+the date and channel of the earliest log line that states its rule (for an agent's setting, the message that set it,
+not one that reports it later), and rules from different log lines share a line only when
 they state the same setting or step: two lines that do (an agent's wake list in a Proposal and a Decide, say) become
 one, a Decide while it is open.
 Every line in that last section is a "- " item. My DM answers go to the company brain only on my yes. Before you answer, read every line
-outside "For Nexus OS (ask me first)" and move any rule you find there. Never write a plain @ (write ＠). Keep the
+outside "For Nexus OS (ask me first)" and move any rule you find there; when unsure whether a line, or part of one,
+states a rule, treat it as one and move it. Never write a plain @ (write ＠). Keep the
 file under 12,000 characters. If nothing new matters, return the current file, with any rule moved.`;
 
 // Added to the note, with no log lines, after an answer over MEMORY_MAX_BYTES.

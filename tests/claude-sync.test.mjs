@@ -229,6 +229,8 @@ test("append and ids commands take a whole piece or id list, memory commands a w
   // An answer on an access approval is a rule even when reported as answered, and two rules never share a line.
   assert.match(curate[5], /The answer to an approval or a request about access \(.*\) is a rule too, even when a line reports it as answered or closed\./);
   assert.match(curate[6], /a Decide while it is open, and never join different rules in one line\./);
+  // When unsure it moves: a fact under For Nexus OS harms nothing; a rule left outside it is the fault to avoid.
+  assert.match(curate[6], /When unsure whether a line, or part of one, states a rule, move it\./);
   // A new log's header is appended, so two first syncs can't truncate each other's piece.
   assert.ok(manifest.host.commands.find((c) => c.id === "append-unix").args.join(" ").includes('." >> buzz-log.md || exit 1; fi;'));
   // The log header carries no ASCII at sign.

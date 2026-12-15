@@ -199,7 +199,9 @@ approval: who may, must or should do something, who handles or owns a kind of wo
 (a person's access, an agent's scopes, keys or apps), even one reported as answered, how
 things are approved, counted, reported or filed, what a word means, and every setting or way of working of an agent
 or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
-retries). A rule that an agent, a person or a document reports in a line about what happened moves there too. A line
+retries). A rule that an agent, a person or a document reports in a line about what happened moves there too, and so does
+what an answered approval says someone may do or how a tool now works; a line Claude isn't sure about moves.
+Each rule carries the date and channel of the earliest line that states it. A line
 elsewhere about a rule still open names only what is undecided and points there. If you edit the memory, keep that
 last section to "- " items: an answer with any other line after its last heading isn't used. What an agent did or
 found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send
