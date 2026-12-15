@@ -33,7 +33,8 @@
           "-c",
           "d=\"$HOME/.claude/buzz\"; if [ -e \"$d/buzz-log.md\" ]; then awk 'NR == FNR { want[$0] = 1; next } substr($0, 1, 2) == \"- \" && substr($0, 15, 1) == \" \" { id = substr($0, 3, 12); if (id in want) { print id; delete want[id] } }' - \"$d/buzz-log.md\" || exit 1; else cat > /dev/null; fi; echo ok"
         ],
-        "maxInputBytes": 65536
+        "maxInputBytes": 65536,
+        "maxOutputBytes": 65536
       },
       {
         "id": "ids-windows",
@@ -44,7 +45,8 @@
           "-Command",
           "$ErrorActionPreference = 'Stop'; try { $utf8 = New-Object Text.UTF8Encoding $false; [Console]::InputEncoding = $utf8; $want = New-Object 'Collections.Generic.HashSet[string]'; foreach ($i in ([Console]::In.ReadToEnd() -split '\\s+')) { if ($i) { [void]$want.Add($i) } }; $log = Join-Path $env:USERPROFILE '.claude\\buzz\\buzz-log.md'; if (Test-Path -LiteralPath $log) { foreach ($line in [IO.File]::ReadLines($log, $utf8)) { if ($line.Length -gt 15 -and $line.StartsWith('- ', [StringComparison]::Ordinal) -and $line[14] -eq ' ') { $id = $line.Substring(2, 12); if ($want.Remove($id)) { $id } } } }; 'ok' } catch { exit 1 }"
         ],
-        "maxInputBytes": 65536
+        "maxInputBytes": 65536,
+        "maxOutputBytes": 65536
       },
       {
         "id": "memory-unix",

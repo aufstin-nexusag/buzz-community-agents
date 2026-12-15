@@ -132,6 +132,8 @@ test("append and ids commands take a whole piece or id list, memory commands a w
     "append-unix": 65536, "append-windows": 65536, "ids-unix": 65536, "ids-windows": 65536,
     "memory-unix": 32768, "memory-windows": 32768,
   });
+  // An id list outgrows Buzz's default output limit (432 ids failed live): 4000 ids per check fit 64 KB.
+  for (const cmd of manifest.host.commands.filter((c) => c.id.startsWith("ids-"))) assert.equal(cmd.maxOutputBytes, 65536);
   assert.deepEqual(manifest.host.processes.map((proc) => proc.id), ["curate"]);
   // Buzz refuses an argument over 1024 bytes or holding a control character.
   for (const decl of [...manifest.host.commands, ...manifest.host.processes]) {

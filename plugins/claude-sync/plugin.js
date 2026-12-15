@@ -15,8 +15,6 @@
 // runs as a declared process instead. Only the memory belongs in
 // ~/.claude/CLAUDE.md:
 //   @~/.claude/buzz/buzz-memory.md
-// Buzz starts a plugin when it loads or installs a new revision: after turning
-// this one off and on again, it runs from the next Buzz start.
 export const inject = ["relay", "host"];
 
 const DAYS = 7;
@@ -30,7 +28,7 @@ const CURATE_TIMEOUT_MS = 10 * 60 * 1000;
 const PAGE = 500; // events per Buzz read; a full page means older ones may wait
 const PAGES = 20;
 const ID_CHARS = 12; // the message id at the start of each log line
-const IDS_PER_CHECK = 4000; // 13 bytes each, under the ids commands' 65536-byte input limit
+const IDS_PER_CHECK = 4000; // 13 bytes each in, at most 14 out: under the ids commands' 65536-byte input and output limits
 const MEMORY_TITLE = "# What I've said in Buzz (kept by Claude)";
 const MEMORY_SECTIONS = ["## Decisions", "## Preferences", "## Open asks", "## Live context", "## For Nexus OS (ask me first)"];
 // Claude's stdin: the curate process writes "=== CURRENT MEMORY FILE ===" and buzz-memory.md from disk, then the
@@ -213,14 +211,15 @@ function memoryFrom(answer) {
 
 export const claudeSync = { rootOf, renderSection, splitLog, headLines, headBlocks, memoryFrom };
 
-const warned = new Set();
-const warnOnce = (text) => {
-  if (warned.has(text)) return;
-  warned.add(text);
-  console.warn(`[claude-sync] ${text}`);
-};
-
 export function apply(ctx) {
+  // Per start, not per module: Buzz may start the same loaded module again (turned off and on), and a problem that
+  // is still there should be reported again.
+  const warned = new Set();
+  const warnOnce = (text) => {
+    if (warned.has(text)) return;
+    warned.add(text);
+    console.warn(`[claude-sync] ${text}`);
+  };
   const EVERY_MS = 10 * 60 * 1000;
   const SEEN = "nexus.claude-sync.seen.v1"; // host -> event id -> created_at (seconds)
   const CURATED = "nexus.claude-sync.curated.v1"; // last attempt (milliseconds), shared across communities

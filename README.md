@@ -162,9 +162,6 @@ PowerShell on Windows, `sh` on macOS or Linux) and its one background process (`
 for Windows' shell) and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every @ in
 Buzz text and in the memory as ＠, so nothing becomes a file import.
 
-Buzz starts the plugin when it installs a new version or when Buzz starts. If you turn it off and on again, it
-resumes the next time Buzz starts, and still logs nothing twice.
-
 In `~/.claude/CLAUDE.md`, add the following line or replace the previous Buzz import with it. Import only the
 curated memory. The raw log stays separate and the plugin leaves the old file untouched.
 
