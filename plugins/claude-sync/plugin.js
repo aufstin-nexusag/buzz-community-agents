@@ -65,8 +65,10 @@ about how the company or its agents and desks work: who may wake, use or approve
 record sets, schedules, home channels, routes and hand-offs; and how an agent or desk answers, reports, files or
 formats things (for example "answers give one line with the source", "look-only asks return a count"). That holds
 even when it is my own preference or my decision about an agent. A Decisions line about an agent says only "I
-created <agent>" or "I changed <agent>'s instructions", with no settings. Preferences hold only how I like to work
-myself. Put each rule, once, as a one-line proposal under "For Nexus OS (ask me first)", for me to approve before
+created <agent>" or "I changed <agent>'s instructions", and nothing about what changed: no lanes, hand-offs, routes,
+audiences, schedules or wake rights. Preferences hold only how I like to work myself. Before you answer, read each
+line outside "For Nexus OS (ask me first)": if it says what an agent or desk does, whom it serves, who may use it or
+where work goes, take that part out and make it a proposal. Put each rule, once, as a one-line proposal under "For Nexus OS (ask me first)", for me to approve before
 anyone files it in Nexus OS with propose_context_change; definitions and policies go there too. My DM answers go to
 the company brain only on my yes. Never write a plain @ (write ＠). Keep the file under 12,000 characters. If
 nothing new matters, return the current file unchanged, but move any rule you find in the other sections to
