@@ -139,10 +139,13 @@ threads you wrote in to `~/.claude/buzz/buzz-log.md`. The log grows over time. T
 truncates it. It labels replies from other people and agents as `them (name, key)` and quotes their extra lines.
 
 Every 3 hours, while new lines wait, the plugin starts its `curate` process: your own Claude Code
-(`claude -p --tools "" --strict-mcp-config --model sonnet`, so no tools and no MCP servers), given the current memory
-and up to 150,000 bytes of the lines appended since the last curation. Its answer replaces
-`~/.claude/buzz/buzz-memory.md` only if it starts with a `# ` heading and stays under 20 KB; a failed or unusable
-answer keeps the memory and the waiting lines for the next try. The memory keeps decisions, preferences, open asks
+(`claude -p --setting-sources project --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers and
+none of your own settings or hooks), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your own edits to it
+stay) and up to 150,000 bytes of the lines appended since the last curation; a first week's backfill takes a few
+rounds, ten minutes apart. Its answer replaces the memory only if it has the file's heading and all five sections in
+order and stays under 20 KB; a failed or unusable answer keeps the memory and the waiting lines for the next try.
+Each appended piece's heading carries a tag, and the append commands skip a piece already in the log, so a retry
+never writes it twice. The memory keeps decisions, preferences, open asks
 and live context; company rules appear as proposals for your approval. Only that Claude Code call, on your own
 account, sends this content off your computer.
 

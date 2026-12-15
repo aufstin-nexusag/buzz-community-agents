@@ -163,7 +163,7 @@ test("a listless read appends nothing", async (t) => {
   assert.ok(!calls.some((id) => id.startsWith("append-")));
 });
 
-test("a failed piece tries the fallback, stops and resumes after the last ok", async (t) => {
+test("a failed piece stops the sync without another command, and the next sync resumes after the last ok", async (t) => {
   const store = storage(t);
   const now = Math.floor(Date.now() / 1000);
   const events = Array.from({ length: 100 }, (_, n) => msg(n, me, now - 100 + n, "中".repeat(1200)));
@@ -173,9 +173,12 @@ test("a failed piece tries the fallback, stops and resumes after the last ok", a
     attempts.push({ cmd, text });
     return attempts.length === 1 ? "ok" : null;
   });
-  assert.equal(attempts.length, 3);
-  assert.notEqual(attempts[1].cmd, attempts[2].cmd);
-  assert.equal(attempts[1].text, attempts[2].text);
+  // No fallback: a piece written by a command that missed its deadline must not be written again by the other one.
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].cmd, attempts[1].cmd);
+  // Each piece's heading carries this sync's tag, which the append commands look for before writing.
+  assert.match(attempts[0].text.split("\n")[0], / · [0-9a-z]+-1$/);
+  assert.match(attempts[1].text.split("\n")[0], / · [0-9a-z]+-2$/);
   const saved = () => JSON.parse(store.getItem(SEEN))["x.example"];
   const count = attempts[0].text.match(/^### /gm).length;
   assert.equal(Object.keys(saved()).length, count);
@@ -187,7 +190,10 @@ test("a failed piece tries the fallback, stops and resumes after the last ok", a
 });
 
 const PENDING = "nexus.claude-sync.pending.v1";
-const MEMORY = "nexus.claude-sync.memory.v1";
+const GOOD = [
+  "# What I've said in Buzz (kept by Claude)", "Kept.", "", "## Decisions", "- Dec 14, #ops: ship it (mail me at a@b.c)", "",
+  "## Preferences", "", "## Open asks", "", "## Live context", "", "## For Nexus OS (ask me first)", "",
+].join("\n");
 
 /** A sync whose host can also spawn the curate process; `answer(input)` gives its stdout and exit code. */
 async function syncWithCurator(readRemote, answer, commands = []) {
@@ -231,37 +237,41 @@ test("a quiet sync prunes old ids and curates only when lines wait", async (t) =
   assert.equal(store.getItem(CURATED), null);
 });
 
-test("the curate process gets prompt, memory and waiting lines; a good answer replaces the memory, then 3 hours pass", async (t) => {
+test("the curate process gets the note and waiting lines; a good answer replaces the memory, then 3 hours pass", async (t) => {
   const store = storage(t);
   store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
   const commands = [];
-  const good = "# What I've said in Buzz (kept by Claude)\nKept.\n\n## Decisions\n- Dec 14, #ops: ship it (mail me at a@b.c)\n";
-  const spawned = await syncWithCurator(async () => [], () => ({ out: good, code: 0 }), commands);
+  const spawned = await syncWithCurator(async () => [], () => ({ out: GOOD, code: 0 }), commands);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].processId, "curate");
+  // The process itself puts buzz-memory.md from disk ahead of this; the plugin keeps no copy of its own.
+  assert.match(spawned[0].input, /^\n=== NOTE ===\nYou keep my Buzz memory file/);
   assert.match(spawned[0].input, /## For Nexus OS \(ask me first\)/);
-  assert.match(spawned[0].input, /=== CURRENT MEMORY FILE ===\n# What I've said in Buzz \(kept by Claude\)/);
   assert.match(spawned[0].input, /=== NEW BUZZ LOG LINES ===\n- 6:00 PM You: ship it/);
   const written = commands.filter((call) => call.cmd.startsWith("memory-"));
   assert.equal(written.length, 1);
   assert.ok(!written[0].input.includes("@") && written[0].input.includes("＠"));
-  assert.equal(store.getItem(MEMORY), written[0].input);
   assert.equal(store.getItem(PENDING), "");
   assert.ok(Number(store.getItem(CURATED)) > 0);
   store.setItem(PENDING, "- 6:10 PM You: and docs\n\n");
-  assert.deepEqual(await syncWithCurator(async () => [], () => ({ out: good, code: 0 })), []);
+  assert.deepEqual(await syncWithCurator(async () => [], () => ({ out: GOOD, code: 0 })), []);
 });
 
-test("a failed or unusable answer keeps the memory and the waiting lines", async (t) => {
+test("a failed, wrongly headed or section-less answer keeps the memory and the waiting lines", async (t) => {
   const store = storage(t);
-  for (const reply of [{ out: "# fine\n", code: 1 }, { out: "Sure! Here is the file:\n# x\n", code: 0 }]) {
+  const replies = [
+    { out: GOOD, code: 1 },
+    { out: `Sure! Here is the file:\n${GOOD}`, code: 0 },
+    { out: "# What I've said in Buzz (kept by Claude)\nNothing here.\n", code: 0 },
+    { out: GOOD.replace("## Open asks\n", ""), code: 0 },
+  ];
+  for (const reply of replies) {
     store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
     store.setItem(CURATED, "0");
     const commands = [];
     await syncWithCurator(async () => [], () => reply, commands);
-    assert.ok(!commands.some((call) => call.cmd.startsWith("memory-")));
+    assert.ok(!commands.some((call) => call.cmd.startsWith("memory-")), reply.out.slice(0, 40));
     assert.equal(store.getItem(PENDING), "- 6:00 PM You: ship it\n\n");
-    assert.equal(store.getItem(MEMORY), null);
   }
 });
 
