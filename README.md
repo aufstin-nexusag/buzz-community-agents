@@ -139,7 +139,7 @@ day before the last complete one (at most 30 days). Syncs append only new messag
 `~/.claude/buzz/buzz-log.md`: yours, and replies in threads you wrote in during the last 30 days (with the thread's
 first message as context). The log grows over time. The plugin never rewrites or truncates it. It labels replies
 from other people and agents as `them (name, key)` and quotes their extra lines. Each message line starts with the
-first 12 characters of the message's id. Before appending, the plugin asks the log which of the new messages it
+first 12 characters of the message's id, then its channel and time. Before appending, the plugin asks the log which of the new messages it
 already holds and leaves those out, so a message is logged once even if Buzz loses the plugin's stored data. A
 thread too long for one append is split between messages under a repeated heading. Reads page back past 500
 messages. Copies of the plugin take turns through a lock in Buzz's storage (an update mid-sync, two windows) and
@@ -201,7 +201,8 @@ things are approved, counted, reported or filed, what a word means, and every se
 or desk (who may wake, use or edit it, what it is for, its schedule, routes and hand-offs, how it answers or
 retries). A rule that an agent, a person or a document reports in a line about what happened moves there too, and so does
 what an answered approval says someone may do or how a tool now works; a line Claude isn't sure about moves.
-Each rule carries the date and channel of the earliest line that states it. A line
+Each rule carries the date and channel of the earliest line that states it (for an agent's setting, the
+message that set it, not a later reply that shows it at work), copied from that line. A line
 elsewhere about a rule still open names only what is undecided and points there. If you edit the memory, keep that
 last section to "- " items: an answer with any other line after its last heading isn't used. What an agent did or
 found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send

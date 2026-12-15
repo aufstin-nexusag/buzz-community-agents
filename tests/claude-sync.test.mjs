@@ -90,7 +90,7 @@ test("a thread too big for one piece is split between messages, none left out", 
 
 test("each message line starts with its id; a curation chunk ends between blocks", () => {
   const { threads } = section([msg(1, me, 100, "ask")]);
-  assert.ok(threads[0].text.includes(`\n- ${id(1).slice(0, 12)} · Jan 1, 12:01 AM You: ask\n`), threads[0].text);
+  assert.ok(threads[0].text.includes(`\n- ${id(1).slice(0, 12)} · #finance · Jan 1, 12:01 AM You: ask\n`), threads[0].text);
   const text = "## h · synced\n\n### a\n- 1\n- 2\n\n### b\n- 3\n\n";
   // A cut holding only a heading would spend a Claude call on nothing: whole lines instead, or nothing without them.
   assert.equal(claudeSync.headBlocks(text, 30), "## h · synced\n\n### a\n- 1\n- 2\n");
