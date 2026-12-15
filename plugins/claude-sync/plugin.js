@@ -17,6 +17,9 @@
 // runs as a declared process instead. Only the memory belongs in
 // ~/.claude/CLAUDE.md:
 //   @~/.claude/buzz/buzz-memory.md
+// Seen on NexOS (Buzz, Dec 2026): turning the plugin off and on again in
+// Settings didn't start it again in the same Buzz session (no sync for
+// minutes, twice); installing a new version did.
 export const inject = ["relay", "host"];
 
 const DAYS = 7;

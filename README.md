@@ -169,6 +169,9 @@ Claude call can't, so curation runs as a declared process. Curation needs `sh` (
 and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every at sign in Buzz text and in
 the memory as ＠, so nothing becomes a file import.
 
+In our tests, turning the plugin off and on again under Settings, Plugins didn't start it again in the same Buzz
+session; installing a new version did. Whenever it starts again, it picks up where it left off and logs nothing twice.
+
 In `~/.claude/CLAUDE.md`, add the following line or replace the previous Buzz import with it. Import only the
 curated memory. The raw log stays separate and the plugin leaves the old file untouched.
 
