@@ -138,14 +138,19 @@ The first sync on this computer brings in the last 7 days. Later syncs append on
 threads you wrote in to `~/.claude/buzz/buzz-log.md`. The log grows over time. The plugin never rewrites or
 truncates it. It labels replies from other people and agents as `them (name, key)` and quotes their extra lines.
 
-Every 3 hours, your own Claude Code reads the current memory and up to 150,000 new bytes of the log, starting
-at the byte offset in `~/.claude/buzz/curate.cursor`. With tools disabled, it rewrites `~/.claude/buzz/buzz-memory.md`
-to keep decisions, preferences, open asks and live context. Company rules appear as proposals for your approval.
-Only the Claude Code call on your own account sends this content off your computer.
+Every 3 hours, while new lines wait, the plugin starts its `curate` process: your own Claude Code
+(`claude -p --tools "" --strict-mcp-config --model sonnet`, so no tools and no MCP servers), given the current memory
+and up to 150,000 bytes of the lines appended since the last curation. Its answer replaces
+`~/.claude/buzz/buzz-memory.md` only if it starts with a `# ` heading and stays under 20 KB; a failed or unusable
+answer keeps the memory and the waiting lines for the next try. The memory keeps decisions, preferences, open asks
+and live context; company rules appear as proposals for your approval. Only that Claude Code call, on your own
+account, sends this content off your computer.
 
-Buzz asks permission to run local commands. Appending uses PowerShell on Windows and `sh` on macOS or Linux.
-Curation needs `sh` (such as Git for Windows' shell) and a signed-in Claude Code CLI. Without them, logging
-continues. The plugin replaces plain @ signs in Buzz text and memory with ＠ to prevent accidental file imports.
+Buzz asks you to allow its commands (appending and writing the memory: PowerShell on Windows, `sh` on macOS or
+Linux) and its one background process (`sh`, which finds `claude` and runs it). A host command must finish within
+5 seconds, which a Claude call can't, so curation runs as a declared process. Curation needs `sh` (on Windows, Git
+for Windows' shell) and a signed-in Claude Code CLI; without them, logging continues. The plugin writes every @ in
+Buzz text and in the memory as ＠, so nothing becomes a file import.
 
 In `~/.claude/CLAUDE.md`, add the following line or replace the previous Buzz import with it. Import only the
 curated memory. The raw log stays separate and the plugin leaves the old file untouched.

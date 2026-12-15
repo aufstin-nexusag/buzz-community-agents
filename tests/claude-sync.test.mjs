@@ -116,11 +116,16 @@ test("a seen message still qualifies the thread, but only new messages determine
   assert.deepEqual(claudeSync.splitLog(section([])), []);
 });
 
-test("only append commands need room for an entire piece", () => {
+test("append commands take a whole piece, memory commands a whole memory, and curate is a process", () => {
   const manifest = JSON.parse(readFileSync(new URL("../plugins/claude-sync/manifest.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.fromEntries(manifest.host.commands.map((cmd) => [cmd.id, cmd.maxInputBytes])), {
-    "append-unix": 65536, "append-windows": 65536, "curate-unix": 16384,
+    "append-unix": 65536, "append-windows": 65536, "memory-unix": 32768, "memory-windows": 32768,
   });
+  assert.deepEqual(manifest.host.processes.map((proc) => proc.id), ["curate"]);
+  // Buzz refuses an argument over 1024 bytes or holding a control character.
+  for (const decl of [...manifest.host.commands, ...manifest.host.processes]) {
+    for (const arg of decl.args) assert.ok(bytes(arg) <= 1024 && !/[\u0000-\u001f]/.test(arg), decl.id);
+  }
 });
 
 const SEEN = "nexus.claude-sync.seen.v1";
@@ -165,7 +170,6 @@ test("a failed piece tries the fallback, stops and resumes after the last ok", a
   const read = async () => events;
   const attempts = [];
   await syncOnce(read, async (cmd, text) => {
-    if (cmd === "curate-unix") return "busy";
     attempts.push({ cmd, text });
     return attempts.length === 1 ? "ok" : null;
   });
@@ -182,23 +186,83 @@ test("a failed piece tries the fallback, stops and resumes after the last ok", a
   assert.equal(Object.keys(saved()).length, events.length);
 });
 
-test("a quiet sync prunes old ids and throttles even an unavailable curator", async (t) => {
+const PENDING = "nexus.claude-sync.pending.v1";
+const MEMORY = "nexus.claude-sync.memory.v1";
+
+/** A sync whose host can also spawn the curate process; `answer(input)` gives its stdout and exit code. */
+async function syncWithCurator(readRemote, answer, commands = []) {
+  const spawned = [];
+  const stop = apply({
+    relay: {
+      snapshot: () => ({ status: "ready", origin: "https://x.example", viewer: me, session: { readRemote } }),
+      subscribe: () => () => {},
+    },
+    host: {
+      runCommand: async (cmd, input) => { commands.push({ cmd, input }); return "ok"; },
+      spawn: async (processId, { onStdout }) => {
+        let done;
+        const exited = new Promise((resolve) => { done = resolve; });
+        return {
+          end: async (input) => {
+            spawned.push({ processId, input });
+            const { out, code } = answer(input);
+            onStdout(out);
+            done(code);
+          },
+          kill: () => done(null),
+          exited,
+        };
+      },
+    },
+  });
+  for (let n = 0; n < 5; n++) await tick();
+  stop();
+  return spawned;
+}
+
+test("a quiet sync prunes old ids and curates only when lines wait", async (t) => {
   const store = storage(t);
   const now = Math.floor(Date.now() / 1000);
   const event = msg(1, me, now - 60, "already logged");
   store.setItem(SEEN, JSON.stringify({ "x.example": { [event.id]: event.created_at, [id(2)]: now - 9 * 86400 } }));
-  const calls = [];
-  const run = async (cmd, input) => { calls.push({ cmd, input }); return null; };
-  await syncOnce(async () => [event], run);
+  const spawned = await syncWithCurator(async () => [event], () => ({ out: "# x\n", code: 0 }));
   assert.deepEqual(JSON.parse(store.getItem(SEEN))["x.example"], { [event.id]: event.created_at });
-  assert.ok(Number(store.getItem(CURATED)) >= now * 1000);
-  await syncOnce(async () => [], run);
-  assert.deepEqual(calls.map((call) => call.cmd), ["curate-unix"]);
-  assert.match(calls[0].input, /## For Nexus OS/);
-  assert.ok(bytes(calls[0].input) <= 16384);
-  store.setItem(CURATED, Date.now() - 3 * 60 * 60 * 1000);
-  await syncOnce(async () => [], run);
-  assert.equal(calls.length, 2);
+  assert.deepEqual(spawned, []);
+  assert.equal(store.getItem(CURATED), null);
+});
+
+test("the curate process gets prompt, memory and waiting lines; a good answer replaces the memory, then 3 hours pass", async (t) => {
+  const store = storage(t);
+  store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
+  const commands = [];
+  const good = "# What I've said in Buzz (kept by Claude)\nKept.\n\n## Decisions\n- Dec 14, #ops: ship it (mail me at a@b.c)\n";
+  const spawned = await syncWithCurator(async () => [], () => ({ out: good, code: 0 }), commands);
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].processId, "curate");
+  assert.match(spawned[0].input, /## For Nexus OS \(ask me first\)/);
+  assert.match(spawned[0].input, /=== CURRENT MEMORY FILE ===\n# What I've said in Buzz \(kept by Claude\)/);
+  assert.match(spawned[0].input, /=== NEW BUZZ LOG LINES ===\n- 6:00 PM You: ship it/);
+  const written = commands.filter((call) => call.cmd.startsWith("memory-"));
+  assert.equal(written.length, 1);
+  assert.ok(!written[0].input.includes("@") && written[0].input.includes("＠"));
+  assert.equal(store.getItem(MEMORY), written[0].input);
+  assert.equal(store.getItem(PENDING), "");
+  assert.ok(Number(store.getItem(CURATED)) > 0);
+  store.setItem(PENDING, "- 6:10 PM You: and docs\n\n");
+  assert.deepEqual(await syncWithCurator(async () => [], () => ({ out: good, code: 0 })), []);
+});
+
+test("a failed or unusable answer keeps the memory and the waiting lines", async (t) => {
+  const store = storage(t);
+  for (const reply of [{ out: "# fine\n", code: 1 }, { out: "Sure! Here is the file:\n# x\n", code: 0 }]) {
+    store.setItem(PENDING, "- 6:00 PM You: ship it\n\n");
+    store.setItem(CURATED, "0");
+    const commands = [];
+    await syncWithCurator(async () => [], () => reply, commands);
+    assert.ok(!commands.some((call) => call.cmd.startsWith("memory-")));
+    assert.equal(store.getItem(PENDING), "- 6:00 PM You: ship it\n\n");
+    assert.equal(store.getItem(MEMORY), null);
+  }
 });
 
 test("apply syncs nothing until a community is ready; Buzz owns the cleanup through ctx.effect", () => {

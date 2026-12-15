@@ -27,17 +27,34 @@
         "maxInputBytes": 65536
       },
       {
-        "id": "curate-unix",
+        "id": "memory-unix",
         "program": "sh",
         "args": [
           "-c",
-          "eval \"$*\"",
-          "sh",
-          "set -e; umask 077; cd \"$HOME/.claude/buzz\" 2>/dev/null || { echo nothing; exit 0; }; export PATH=\"$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH\"; command -v claude >/dev/null 2>&1 || { echo no-claude; exit 0; }; [ -f buzz-log.md ] || { echo nothing; exit 0; }; if ! mkdir curate.lock 2>/dev/null; then if [ -z \"$(find curate.lock -maxdepth 0 -mmin +60 2>/dev/null)\" ] || ! rmdir curate.lock 2>/dev/null || ! mkdir curate.lock 2>/dev/null; then echo busy; exit 0; fi; fi; cleanup() { rm -f curate-prompt.md curate-new.md curate-part.tmp memory.new memory.safe cursor.new; rmdir curate.lock; }; trap cleanup 0; cat > curate-prompt.md; size=$(( $(wc -c < buzz-log.md) )); from=$(cat curate.cursor 2>/dev/null || :); case \"$from\" in ''|*[!0-9]*) from=0 ;; 0*) from=$(printf '%s\\n' \"$from\" | sed 's/^0*//'); from=${from:-0} ;; esac; [ \"$from\" -le \"$size\" ] 2>/dev/null || from=0; if [ \"$size\" -le \"$from\" ]; then echo nothing; exit 0;",
-          "fi; count=$((size - from)); if [ \"$count\" -gt 150000 ]; then count=150000; fi; tail -c \"+$((from + 1))\" buzz-log.md | head -c \"$count\" > curate-part.tmp; [ \"$(( $(wc -c < curate-part.tmp) ))\" -eq \"$count\" ]; if [ \"$((from + count))\" -lt \"$size\" ]; then LC_ALL=C sed '$d' curate-part.tmp > curate-new.md; else mv curate-part.tmp curate-new.md; fi; n=$(( $(wc -c < curate-new.md) )); if [ \"$n\" -eq 0 ]; then echo nothing; exit 0; fi; ( trap '' HUP; trap cleanup 0; { printf '\\n=== CURRENT MEMORY FILE ===\\n'; if [ -f buzz-memory.md ]; then cat buzz-memory.md; fi; printf '\\n=== NEW BUZZ LOG LINES ===\\n'; cat curate-new.md; } >> curate-prompt.md; claude -p --tools \"\" --strict-mcp-config --no-session-persistence --model sonnet < curate-prompt.md > memory.new 2> curate.err; [ -s memory.new ]; [ \"$(( $(wc -c < memory.new) ))\" -le 20000 ]; head -n 1 memory.new | grep -q '^# '; LC_ALL=C sed 's/@/＠/g' memory.new > memory.safe;",
-          "echo \"$((from + n))\" > cursor.new; mv memory.safe buzz-memory.md; mv cursor.new curate.cursor ) </dev/null >/dev/null 2>&1 & trap - 0; echo ok"
+          "umask 077; d=\"$HOME/.claude/buzz\"; mkdir -p \"$d\" && cat > \"$d/buzz-memory.md.tmp\" && mv \"$d/buzz-memory.md.tmp\" \"$d/buzz-memory.md\" && echo ok"
         ],
-        "maxInputBytes": 16384
+        "maxInputBytes": 32768
+      },
+      {
+        "id": "memory-windows",
+        "program": "powershell",
+        "args": [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$ErrorActionPreference = 'Stop'; try { $utf8 = New-Object Text.UTF8Encoding $false; [Console]::InputEncoding = $utf8; $d = Join-Path $env:USERPROFILE '.claude\\buzz'; New-Item -ItemType Directory -Force $d | Out-Null; $t = [Console]::In.ReadToEnd(); $f = Join-Path $d 'buzz-memory.md'; $tmp = Join-Path $d 'buzz-memory.md.tmp'; [IO.File]::WriteAllText($tmp, $t, $utf8); if (Test-Path -LiteralPath $f) { [IO.File]::Replace($tmp, $f, [NullString]::Value) } else { [IO.File]::Move($tmp, $f) }; 'ok' } catch { exit 1 }"
+        ],
+        "maxInputBytes": 32768
+      }
+    ],
+    "processes": [
+      {
+        "id": "curate",
+        "program": "sh",
+        "args": [
+          "-c",
+          "export PATH=\"$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$HOME/.claude/buzz\" || exit 1; command -v claude >/dev/null 2>&1 || { echo \"no claude on PATH\" >&2; exit 127; }; exec claude -p --tools \"\" --strict-mcp-config --no-session-persistence --model sonnet"
+        ]
       }
     ]
   }
