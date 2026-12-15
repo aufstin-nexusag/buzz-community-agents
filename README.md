@@ -175,7 +175,9 @@ followed, on the next sync, by a pass that gives Claude only the memory and asks
 characters, dropping what is resolved and the oldest lines first, and the next try at the waiting lines takes a
 smaller helping. Three such passes at most: after that, until a curation of log lines is written, an answer over
 20 KB counts as unusable. After each curation, `buzz-log.cursor` names the last message it covered; if Buzz loses the
-plugin's stored data, the waiting lines are read back from the log after that message. The plugin keeps at most
+plugin's stored data, the waiting lines are read back from the log after that message. If writing it fails, each
+sync tries again before anything else, and nothing is read back from the log until it is written, so no stretch is
+curated twice. The plugin keeps at most
 400,000 bytes of waiting lines; past that the rest waits in the log, and once those are curated the next sync reads
 the next 400,000 bytes after `buzz-log.cursor` back from it, so a backfill of any size is curated whole, in order.
 
@@ -205,9 +207,12 @@ retries). A rule that an agent, a person or a document reports in a line about w
 what an answered approval says someone may do or how a tool now works, and a setting or access reported as
 switched on or off, enabled, disabled or granted (the line keeps only that it happened); a line Claude isn't sure
 about moves. A line about answered or closed approvals names each by its number only, not by what it was about.
-Each rule carries one date (never a range) and the channel of the earliest line that states it (for an agent's setting, the
-message that set it, not a later reply that shows it at work), copied from that line; rules from different lines keep lines of their own unless they state the same setting
-(a later change to an agent, such as a pause, is a line of its own). A line
+Claude starts each new line with the id of the log message it comes from (for a rule, the earliest that states it;
+for an agent's setting, the message that set it, not a later reply that shows it at work), and the plugin writes that
+message's date and channel from the log in its place, so each line names one date and one channel; an id that isn't
+among the lines being curated stays as Claude wrote it. Rules from different lines keep lines of their own unless they
+state the same setting, and a rule and a question about what it means are one "Decide:" (a later change to an
+agent, such as a pause, is a line of its own). A line
 elsewhere about a rule still open names only what is undecided and points there. If you edit the memory, keep that
 last section to "- " items: an answer with any other line after its last heading isn't used. What an agent did or
 found on a given day is a fact and stays in live context. Only those Claude Code calls, on your own account, send
