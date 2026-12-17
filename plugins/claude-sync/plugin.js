@@ -72,8 +72,9 @@ Use these sections in order:
 "## For Nexus OS (ask me first)"
 
 Every item is one line starting "- ". A new item goes on with the id of the one log message it comes from and
-": " ("- 0a1b2c3d4e5f: I asked ..."); an item already in the memory keeps the date and channel it starts with. A
-section with nothing in it stays empty (no placeholder line). Keep what helps future work. Drop chatter, greetings, thanks, acknowledgements and anything
+": " ("- 0a1b2c3d4e5f: I asked ..."). For a new open item, use the id of the earliest message that names it, even
+if a later reminder or update gives more detail. An item already in the memory keeps its original date and channel.
+A section with nothing in it stays empty (no placeholder line). Keep what helps future work. Drop chatter, greetings, thanks, acknowledgements and anything
 resolved or older than 14 days unless still open; a rule, the answer to an approval or a request about access, and a
 setting reported as switched are never dropped for being resolved. Attribute other people's points to them ("Jim
 said ...").

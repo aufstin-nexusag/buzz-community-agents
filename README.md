@@ -146,9 +146,10 @@ messages. Copies of the plugin take turns through a lock in Buzz's storage (an u
 read its records again at each sync; two Buzz windows starting a sync in the same instant could still both pass it
 and log a message twice.
 
-Every 3 hours, while new lines wait, the plugin starts its `curate` process: your own Claude Code
-(`claude -p --setting-sources "" --tools "" --strict-mcp-config --model sonnet`, so no tools, no MCP servers, and
-none of your settings, hooks or CLAUDE.md files), given `~/.claude/buzz/buzz-memory.md` as it is on disk (so your
+Every 3 hours, while new lines wait, the plugin starts its `curate` process using your own Claude Code
+(`claude -p --setting-sources "" --tools "" --strict-mcp-config --no-session-persistence --model sonnet`).
+Claude runs without tools, MCP servers, settings, hooks or CLAUDE.md files and saves no session.
+It reads `~/.claude/buzz/buzz-memory.md` as it is on disk (so your
 own edits to it stay) and up to 150,000 bytes of the lines appended since the last curation, cut between threads
 (a single thread over that size is curated in parts); a first week's backfill takes a few rounds, ten minutes apart.
 A second call with the same flags, on Opus (Sonnet if Opus fails), gets only that answer and moves any rule left
@@ -210,10 +211,10 @@ about moves. Each answered approval, a refused, dropped or not-needed one too, g
 so, and is not dropped for being resolved; a line about answered or closed approvals names each by its number and
 outcome only, not by what it was about, and only numbers that have such a line. Two lines saying an agent's key or run
 waits for the same sign-in are one.
-Claude starts each new line with the id of the log message it comes from (for a rule, the earliest that states it;
-for an agent's setting, the message that set it, not a later reply that shows it at work), and the plugin writes that
-message's date and channel from the log in its place, so each line names one date and one channel; an id that isn't
-among the lines being curated stays as Claude wrote it. Rules from different lines keep lines of their own unless they
+Claude starts each new line with the id of its source message. For an open item, Claude uses the earliest message
+that names it. For a rule, it uses the earliest message that states it. For an agent's setting, it uses the message
+that set it. The plugin replaces the id with that message's date and channel from the log. An id that isn't among
+the lines being curated stays as Claude wrote it. Rules from different lines keep lines of their own unless they
 state the same setting, and a rule and a question about what it means are one "Decide:" (a later change to an
 agent, such as a pause, is a line of its own). A line
 elsewhere about a rule still open names only what is undecided and points there. If you edit the memory, keep that
