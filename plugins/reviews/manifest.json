@@ -2,5 +2,5 @@
   "id": "nexus.reviews",
   "name": "Reviews",
   "apiVersion": 1,
-  "description": "Approve or send back what agents made: each review shows the page or picture Now and After, side by side under one zoom. Reviews live in the canvas of the #reviews channel, so no sign-in is needed and everyone in the community sees the same list."
+  "description": "Approve, reject or send back what agents ask about: from the message itself, on one page, or beside the chat, several at once and with time to undo. Your answer is posted as your own reply in the review's thread. Pages and pictures filed in the #reviews channel's canvas show Now and After side by side. No sign-in."
 }

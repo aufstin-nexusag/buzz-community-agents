@@ -1,4 +1,4 @@
-// Self-check for plugins/reviews: the canvas format and its decisions.
+// Self-check for plugins/reviews: the canvas format and its decisions, and posted reviews and their answers.
 // Run: node --test tests/
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -116,8 +116,93 @@ test("records with no id or a thread without a channel are refused", () => {
   assert.ok(cleanItem({ ...item, thread: { channel: "c1", id: "ab".repeat(32) } }));
 });
 
-test("apply registers one Reviews page", () => {
-  const pages = [];
-  apply({ react: { createElement() {} }, pages: { register: (page) => pages.push(page) }, relay: {}, navigation: {}, reflect: { get: () => null } });
-  assert.deepEqual(pages.map((page) => [page.id, page.title]), [["reviews", "Reviews"]]);
+test("a rejection is stored as changes, so older copies still read it", () => {
+  const parsed = parseReviews(`${BEGIN}\n<!-- review-item ${JSON.stringify(item)} -->\n${END}`);
+  const next = parsed.write(decide(item.id, "open", "changes", { by: "x", at: 1, verdict: "rejected", comment: "Rejected." })(parsed.items));
+  const read = parseReviews(next).items[0];
+  assert.equal(read.status, "changes");
+  assert.equal(read.decision.verdict, "rejected");
+  assert.throws(() => decide(item.id, "open", "approved", {})([read]), /already marked this review rejected/);
+});
+
+const { POSTERS, parsePost, answerText, readAnswer, isPost, readPosted } = reviewsFormat;
+const [bot] = POSTERS;
+const [relay, me, ann] = ["11", "22", "33"].map((pair) => pair.repeat(32));
+const id = (n) => n.toString(16).padStart(64, "0");
+const ask = [
+  "Practice review for Me or Ann (first answer counts): send example.com/a?b=1 to the calculator? Our read: yes, it is empty.",
+  "- Found: one word on the page.",
+  "- If yes: it redirects.",
+  "- If no answer by Tue 5 Jan: nothing changes.",
+  "Reply yes or no in this thread.",
+].join("\n");
+const post = { id: id(1), kind: 9, pubkey: bot, created_at: 100, content: ask, tags: [["h", "room"], ["p", me], ["p", ann]] };
+const reply = (n, pubkey, content, more = {}) => ({ id: id(n), kind: 9, pubkey, created_at: 100 + n, content, tags: [["h", "room"], ["e", post.id, "", "reply"]], ...more });
+const read = (events, root = post) => readPosted(root, (target) => events.filter((e) => e.tags.some((tag) => tag[0] === "e" && tag[1] === target)), relay);
+
+test("a review post is read into its parts, and other text isn't one", () => {
+  const parts = parsePost(ask);
+  assert.equal(parts.practice, true);
+  assert.equal(parts.who, "Me or Ann (first answer counts)");
+  assert.equal(parts.question, "send example.com/a?b=1 to the calculator?");
+  assert.deepEqual(parts.rows.map(([label]) => label), ["Our read", "Found", "If yes", "If no answer by Tue 5 Jan"]);
+  assert.equal(parsePost("Review for the week: all good."), null);
+  assert.equal(parsePost("Reviewed by Ann, 29 Dec: yes."), null);
+});
+
+test("only our account's top-level posts are reviews", () => {
+  assert.ok(isPost(post, relay));
+  assert.ok(!isPost({ ...post, pubkey: ann }, relay));
+  assert.ok(!isPost(reply(2, bot, ask), relay));
+  const flow = [...post.tags, ["buzz:workflow", "true"], ["buzz:workflow-owner", bot], ["p", bot, "", "owner"]];
+  assert.ok(isPost({ ...post, pubkey: relay, tags: flow }, relay));
+  assert.ok(!isPost({ ...post, pubkey: ann, tags: flow }, relay), "a person can't claim the workflow's owner");
+  assert.deepEqual(read([], { ...post, pubkey: relay, tags: flow }).people, [me, ann], "the owner tag is no mention");
+});
+
+test("answers survive the round trip, and free text decides nothing", () => {
+  for (const [verdict, comment] of [["approved"], ["approved", "Nice"], ["rejected"], ["rejected", "Too long"], ["changes", "Shorter"]]) {
+    const back = readAnswer(answerText(verdict, comment));
+    assert.deepEqual([back.verdict, back.comment], [verdict, comment]);
+  }
+  for (const text of ["yes but later", "no idea", "not yet", "", "Yes, change the title"]) assert.equal(readAnswer(text), null, text);
+});
+
+test("the first plain answer from somebody the review names counts, and nobody else's", () => {
+  assert.equal(read([reply(2, id(9), "yes")]).status, "open");
+  const open = read([reply(2, ann, "yes but later")]);
+  assert.equal(open.status, "open");
+  assert.equal(open.remark.by, ann);
+  const done = read([reply(4, me, "No."), reply(3, ann, "Yes")]);
+  assert.deepEqual([done.status, done.answer.by, done.closed], ["approved", ann, null]);
+  assert.equal(read([reply(3, me, "Yes.", { delivery: "failed" })]).status, "open", "an unsent answer is none");
+  const closed = read([reply(3, ann, "Yes"), reply(4, bot, "Reviewed by Ann, 29 Dec: yes. Done.")]);
+  assert.match(closed.closed.text, /Done\./);
+  assert.equal(read([reply(4, bot, "No longer needed: fixed, 29 Dec.")]).status, "withdrawn");
+});
+
+test("edits and deletions count from the author only", () => {
+  const change = (n, kind, pubkey, target, content = "") => ({ id: id(n), kind, pubkey, created_at: 200 + n, content, tags: [["h", "room"], ["e", target]] });
+  assert.match(read([change(5, 40003, bot, post.id, ask.replace("calculator", "shop"))]).question, /shop/);
+  assert.match(read([change(5, 40003, ann, post.id, ask.replace("calculator", "shop"))]).question, /calculator/);
+  assert.equal(read([change(5, 5, bot, post.id)]), null);
+  assert.ok(read([change(5, 5, ann, post.id)]));
+  const yes = reply(3, ann, "Yes");
+  assert.equal(read([yes, change(6, 5, ann, yes.id)]).status, "open");
+});
+
+test("apply registers one page, one side panel and one message card", () => {
+  const got = [];
+  const register = (kind) => (one) => got.push([kind, one.id, one.title]);
+  apply({
+    react: { createElement() {} },
+    pages: { register: register("page") },
+    panels: { register: register("panel") },
+    conversation: { registerAccessory: register("card") },
+    relay: {},
+    navigation: {},
+    reflect: { get: () => null },
+    effect() {},
+  });
+  assert.deepEqual(got, [["page", "reviews", "Reviews"], ["panel", "reviews", "Reviews"], ["card", "review", "Review"]]);
 });

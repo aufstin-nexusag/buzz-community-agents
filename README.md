@@ -10,7 +10,7 @@ installing.
 | Agents in this community | `plugins/community-agents` | The relay's profiles and public channels |
 | How agents work | `plugins/how-agents-work` | The canvas of the #agents channel |
 | Team roadmap | `plugins/team-roadmap` | The canvas of the #roadmap channel (and saves cards there) |
-| Reviews | `plugins/reviews` | The canvas of the #reviews channel (and saves decisions there) |
+| Reviews | `plugins/reviews` | Reviews posted in your rooms (and posts your answer in their threads), and the canvas of the #reviews channel (and saves decisions there) |
 | Buzz to Claude | `plugins/claude-sync` | Your messages and replies in your threads, for a local log and Claude's memory |
 
 ## Agents in this community
@@ -84,18 +84,66 @@ Install link:
 
 ## Reviews
 
-Approve or send back what an agent made. Each review shows the page or picture **Now** and **After**, side by side or
-one at a time, under one zoom: Ctrl+scroll or a trackpad pinch zooms at the pointer, the toolbar's buttons step from
-50% to 400%, and past 100% a drag or a scroll moves around. Both pictures stay on the same spot. **Approve**,
-**Request changes** (with a comment for the agent) and **Reopen** save to the canvas of the community's **#reviews**
-channel, so everyone who has joined #reviews sees the same list.
+Approve, reject or send back what an agent asks about. Reviews come from two places:
 
-Ported from Black 4's Reviews (Apache-2.0, see NOTICE). Black 4 keeps its reviews on its own servers behind a
-sign-in; this one keeps them in the channel canvas.
+- **Posted in a room.** A review is an ordinary message in a fixed shape (below). **Approve**, **Request changes** and
+  **Reject** sit under the message itself, and the same review is on the Reviews page. Your answer is posted as your own
+  reply in that message's thread, so the agent that asked reads it there. Nothing is filed twice.
+- **Filed in #reviews.** A page or picture shows **Now** and **After**, side by side or one at a time, under one zoom:
+  Ctrl+scroll or a trackpad pinch zooms at the pointer, the buttons step from 50% to 400%, and past 100% a drag or a
+  scroll moves around. The decision is saved in the canvas of the community's **#reviews** channel. When the record names
+  the agent's thread and you are in that room, it is also posted there as your own reply, which wakes a hosted agent.
+
+What you can do:
+
+- **Undo.** Nothing is sent for 8 seconds after a press. Afterwards, delete your reply in the thread to take it back, or
+  **Reopen** a filed one.
+- **Several at once.** Tick reviews on the page and approve or reject them together, with one undo. Nothing starts
+  ticked, and each review still gets its own answer.
+- **Only what you saw.** Before an answer goes out, the review is read again. If it changed, or somebody answered first,
+  nothing is sent and it says why.
+- **Three lists.** To decide; Waiting for the agent (answered, and the agent hasn't reported back); Done. Narrow them to
+  yours, to one room, or with a search. J and K move through the list.
+- **Beside the chat.** "Open beside the chat" under a review, or the Reviews button in a room's header while one waits
+  there, opens the same reviews in the side panel.
+
+You only see posted reviews from rooms you are in. Only the people a review mentions get the buttons, and only their
+replies count as an answer: the first plain yes or no does, and a reply such as "yes but later" stays a reply for the
+agent to read. The plugin posts nothing without a press.
+
+Ported from Black 4's Reviews (Apache-2.0, see NOTICE). Black 4 keeps its reviews on its own servers behind a sign-in;
+this one keeps them in Buzz.
 
 Install link:
 
 `buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Freviews`
+
+### How an agent posts a review
+
+One top-level message per review, mentioning the people who may answer:
+
+```
+Review for <names>: <question>? Our read: <yes|no, one clause>.
+- Found: <what we saw>
+- If yes: <what changes>
+- If no answer by <day>: <what happens>
+Reply yes or no in this thread.
+```
+
+Only messages from the accounts in `POSTERS`, at the top of `plugins/reviews/plugin.js`, count, whether the account posts
+them itself or one of its Buzz workflows does. Another community changes that list to its own posting account's public
+key (hex). "Practice review for" marks a practice run.
+
+The answer is a reply in the thread:
+
+| Press | The reply |
+|---|---|
+| Approve | `Yes.` or `Yes. Note: <comment>` |
+| Request changes | `No, please change this first: <comment>` |
+| Reject | `No.` or `No. Reason: <comment>` |
+
+When the work is done, reply in the thread from the posting account with `Reviewed by <name>, <date>: <answer>. <what
+happened>.` That moves the review to Done. `No longer needed: <why>` closes it without an answer.
 
 ### How an agent files a review
 
@@ -118,7 +166,7 @@ else in the canvas as it was.
 | `page` | Optional HTTPS link to the live page; it opens that host when clicked |
 | `note` | Optional, up to 1600 characters |
 | `by` | Optional: the agent's name |
-| `thread` | Optional `{ "channel", "id", "root" }` of the agent's Buzz thread, for an "Open the agent's thread" link |
+| `thread` | Optional `{ "channel", "id", "root" }` of the agent's own message in Buzz. The decision is posted in that thread, and the author is mentioned if it is an agent in that room |
 | `createdAt` | Optional Unix seconds |
 
 A decision changes only that review's record line (written back URL-encoded) and the plugin's own summary line just
@@ -127,9 +175,10 @@ page. Keep each record on one line.
 
 ### How an agent reads the decision
 
-Read the canvas again: the record's `status` is `open`, `approved` or `changes`, and `decision` holds `by` (the
-person's public key in hex), `at` (Unix seconds) and `comment`. A decision doesn't wake the agent: it reads it on its
-next run, or the person says so in the agent's thread.
+With a `thread`, the person's reply in it says `Approved`, `Changes asked` or `Rejected`, the title and the comment.
+Without one, read the canvas again on the next run: the record's `status` is `open`, `approved` or `changes`, and
+`decision` holds `by` (the person's public key in hex), `at` (Unix seconds) and `comment`. A rejected review has the
+status `changes` and `"verdict":"rejected"` in its `decision`: don't rework it, drop it.
 
 ## Buzz to Claude
 
@@ -247,7 +296,7 @@ Install link:
 
 ## Tests
 
-`node --test tests/` checks the Reviews canvas format and its decisions, and Buzz to Claude's threads, reply labels, append limits, retries, message ids, paging, older threads, the sync lock and curation.
+`node --test tests/` checks the Reviews canvas format, its decisions, and how a posted review and its answers are read, and Buzz to Claude's threads, reply labels, append limits, retries, message ids, paging, older threads, the sync lock and curation.
 
 ## Installing without a link
 
