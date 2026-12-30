@@ -1,7 +1,7 @@
 {
   "id": "nexus.reviews",
-  "name": "Reviews",
+  "name": "Team reviews",
   "apiVersion": 1,
-  "updates": { "defaultEnabled": true },
+  "updates": { "defaultEnabled": false },
   "description": "Approve, reject or send back what agents ask about: from the message, on one page or beside the chat, with time to undo. Your answer is your own reply in the review's thread. Reviews filed in the #reviews canvas show Now and After. No sign-in."
 }

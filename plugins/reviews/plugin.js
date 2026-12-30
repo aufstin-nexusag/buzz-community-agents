@@ -1523,7 +1523,7 @@ export function apply(ctx) {
         "div",
         { style: styles.row },
         canOpen && canOpen(beside) ? h("button", { type: "button", style: styles.linkButton, onClick: () => open(beside) }, "Open beside the chat") : null,
-        h("button", { type: "button", style: styles.linkButton, onClick: () => openFull(entry.key) }, "Open in Reviews"),
+        h("button", { type: "button", style: styles.linkButton, onClick: () => openFull(entry.key) }, "Open in Team reviews"),
       ),
     );
   }
@@ -1760,7 +1760,7 @@ export function apply(ctx) {
     const heading = h(
       "div",
       { style: { ...styles.row, justifyContent: "space-between" } },
-      compact ? null : h("h1", { style: { margin: 0 } }, "Reviews"),
+      compact ? null : h("h1", { style: { margin: 0 } }, "Team reviews"),
       h("div", { style: styles.row }, tabButton("open", "To decide"), tabButton("follow", "Waiting for the agent"), tabButton("done", "Done"), h(Button, { size: compact ? "sm" : "md", variant: "ghost", onClick: refresh }, "Refresh")),
     );
     const filters = h(
@@ -2084,7 +2084,7 @@ export function apply(ctx) {
 
   ctx.pages.register({
     id: "reviews",
-    title: "Reviews",
+    title: "Team reviews",
     primary: true,
     badge: Badge,
     route: {
@@ -2096,7 +2096,7 @@ export function apply(ctx) {
   });
   ctx.panels.register({
     id: "reviews",
-    title: "Reviews",
+    title: "Team reviews",
     matches: (target) => typeof target === "string" && target.startsWith(PANEL),
     inline: false,
     channelPlacement: "tab",
