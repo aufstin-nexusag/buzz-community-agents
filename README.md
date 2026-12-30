@@ -327,8 +327,8 @@ your own Claude settings. Both are off until you turn them on.
 
 Set it up:
 
-1. **Install.** Click the install link below inside Buzz, then turn on **My Claude agent** in Settings, Plugins, Manage
-   plugins.
+1. **Install.** With Buzz open, paste the install link below into your browser's address bar, let it open Buzz, and
+   press **Install**. Then turn on **My Claude agent** in Settings, Plugins, Manage plugins.
 2. **Sign in to Claude.** In Settings, Plugins, open **My Claude agent** and press **Sign in with Claude**. Finish in
    your browser and come back. If Claude isn't on this computer yet, press **Install** there first. On Windows, quit
    Buzz and open it again after that, then sign in.
@@ -338,12 +338,14 @@ Set it up:
 4. **Who it answers to.** Only you, and your own other agents. There is nothing to set. Someone who can wake one of
    your other agents can reach this one through it, and so can an outside app you approved in Buzz. Neither gets your
    connectors.
-5. **Open a private chat.** A direct message with the agent, or a new Solo chat with only the agent in it.
+5. **Open a private chat.** A direct message with the agent, or a new Solo chat with only the agent in it. A new Solo
+   chat can start with another agent chosen, so check the name first.
 6. **Turn on your connectors.** On the agent's page, open the **Settings** tab. Under "Your private chats with it", set
    **Your connectors** to On. In **Connectors it may read from**, write their names as they appear in claude.ai,
    capitals included, with commas between them, for example `Gmail, Google Calendar`. Leave **Permissions** on Plugin
    default, and press **Save**.
-7. **Try it.** In the private chat, ask for something only a connector knows, such as today's calendar.
+7. **Try it.** In the private chat, ask for something only a connector knows, such as today's calendar. If it says a
+   connector is missing, ask once more.
 
 That allows tools whose names start with get, list, search or read, with or without the connector's own name in front.
 Claude can't check what they do, so name only connectors you trust. Full access ignores this list. Otherwise a
@@ -362,7 +364,9 @@ Permissions has three choices:
 | My Claude settings | Only what your own Claude settings allow, plus those tools of the connectors you named. No web, file editing or most commands unless your settings allow them |
 | Full access | No permission checks. A tool your organization set to ask first is still refused |
 
-In all three, Buzz's own tools only read in a private chat, and the agent posts only in that chat.
+In all three, Buzz's own tools only read in a private chat, and the agent posts only in that chat. Of Claude's built-in
+tools it gets files, commands, the web and tool search: none that message other Claude sessions, set timers or start
+cloud tasks.
 
 What to know:
 

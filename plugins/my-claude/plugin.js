@@ -25,6 +25,9 @@ export const inject = ["agents", "host", "react", "settingsCards"];
 // leaking by accident; it is not a security boundary.
 const CLAUDE_TOOLS = "Read,Glob,Grep,Bash,Edit,Write,WebFetch,WebSearch,mcp__buzz";
 const OWNER_TURN_BLOCKED = "mcp__buzz__mem_set,mcp__buzz__self_handoff";
+// Every built-in tool a widened turn gets. Claude's others can carry its data out of the chat (messages to
+// other Claude sessions, cloud tasks, published pages) or promise a timer that ends with the turn.
+const OWNER_TURN_TOOLS = "Read,Glob,Grep,Bash,PowerShell,Edit,Write,WebFetch,WebSearch,ToolSearch";
 
 export function ownerTurn(delivery) {
   const trigger = delivery?.trigger;
@@ -90,7 +93,7 @@ export async function onlyOwnerHere(kit, delivery, conversation) {
  * with `_` for spaces and dots, and the ones left `unused`. */
 export function connectorNames(text) {
   const servers = new Set(), unused = [];
-  for (const name of String(text ?? "").split(",").map((part) => part.trim()).filter(Boolean)) {
+  for (const name of String(text ?? "").split(/[,\n]/).map((part) => part.trim()).filter(Boolean)) {
     const server = name.length <= 60 && /^[A-Za-z0-9 ._-]+$/.test(name)
       ? name.replace(/^claude\.ai +/i, "").replace(/[ ._]+/g, "_").replace(/^_|_$/g, "") : "";
     // At most 20: their rules go on a command line, which Windows limits.
@@ -146,10 +149,10 @@ export function claudeAccess(delivery, privateChat) {
 }
 
 export function claudeAccessArgs(access, mcpConfig) {
-  const args = [], reads = access.reads ?? [];
-  if (access.permissions === "full") args.push("--permission-mode", "bypassPermissions");
-  else if (access.permissions === "own") args.push("--allowedTools", ["mcp__buzz", ...reads].join(","));
-  else args.push("--permission-mode", "dontAsk", "--tools", "default", "--allowedTools", [CLAUDE_TOOLS, ...reads].join(","));
+  const args = [], reads = access.reads ?? [], tools = ["--tools", access.widened ? OWNER_TURN_TOOLS : "default"];
+  if (access.permissions === "full") args.push("--permission-mode", "bypassPermissions", ...tools);
+  else if (access.permissions === "own") args.push(...tools, "--allowedTools", ["mcp__buzz", ...reads].join(","));
+  else args.push("--permission-mode", "dontAsk", ...tools, "--allowedTools", [CLAUDE_TOOLS, ...reads].join(","));
   if (!access.connectors) args.push("--strict-mcp-config");
   // A widened turn can't save to the agent's Buzz memory (it goes into every turn's system prompt)
   // or hand itself off to another conversation, so its data stays in this chat.
@@ -338,11 +341,6 @@ function buzzUi(React, controls) {
   };
 
   /** One line of text, for a row, with a note under it. */
-  const Input = ({ label, value, onChange, maxLength, placeholder, disabled, note }) => h("div", { style: { width: "min(18rem, 40vw)", overflowWrap: "anywhere" } }, controls.Input
-    ? h(controls.Input, { "aria-label": label, value, maxLength, placeholder, disabled, onValueChange: onChange })
-    : h("input", { type: "text", "aria-label": label, value, maxLength, placeholder, disabled, "data-buzz-ui": "", className: "buzz-input",
-      onChange: (event) => onChange(event.target.value) }), h("div", { role: "status", className: "text-body-sm text-secondary" }, note));
-
   const TextField = ({ label, optional = false, value, onChange, rows, maxLength, disabled }) => {
     const id = React.useId();
     return h("div", { "data-buzz-ui": "", className: "buzz-field" },
@@ -362,7 +360,7 @@ function buzzUi(React, controls) {
     icon(LOADER, 16, { className: "motion-safe:animate-spin" }), text);
   /** A value a row shows but does not change. */
   const Value = (text) => h("span", { className: "text-body-sm" }, text);
-  return { SectionTitle, Header, Group, Row, Button, Pill, Input, TextField, Stack, Actions, Note, ErrorLine, Status, Value };
+  return { SectionTitle, Header, Group, Row, Button, Pill, TextField, Stack, Actions, Note, ErrorLine, Status, Value };
 }
 
 // ---------- The plugin ----------
@@ -378,6 +376,8 @@ const CLAUDE_ENV = { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHRO
 // A turn can run `claude` itself with the person's sign-in, and that one would load their connectors.
 // So a turn without connectors passes this on to whatever it starts. It prevents an accident; a
 // command can undo it.
+// Wait for the connectors to load, or Claude can say one is missing.
+const CONNECTORS_ENV = { ...CLAUDE_ENV, MCP_CONNECTION_NONBLOCKING: "0" };
 const NO_CONNECTORS_ENV = { ...CLAUDE_ENV, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 
 export function apply(ctx) {
@@ -666,7 +666,7 @@ export function apply(ctx) {
       if (effort) args.push("--effort", effort);
       if (turn.previous) args.push("--resume", turn.previous.id);
       let stdout = "", protocolError = false;
-      process = await spawn(args, { cwd: turn.cwd, env: access.connectors ? CLAUDE_ENV : NO_CONNECTORS_ENV, onStdout: (chunk) => {
+      process = await spawn(args, { cwd: turn.cwd, env: access.connectors ? CONNECTORS_ENV : NO_CONNECTORS_ENV, onStdout: (chunk) => {
         if (!stream) { stdout += chunk; if (stdout.length > PROTOCOL_LIMIT) void stop(); return; }
         try { stream.read(chunk); } catch { protocolError = true; void close(); }
       } });
@@ -713,7 +713,7 @@ export function apply(ctx) {
 
   // ----- Screens -----
 
-  const { SectionTitle, Header, Group, Row, Button, Pill, Input, TextField, Stack, Actions, Note, ErrorLine, Status, Value } =
+  const { SectionTitle, Header, Group, Row, Button, Pill, TextField, Stack, Actions, Note, ErrorLine, Status, Value } =
     buzzUi(R, ctx.reflect?.get?.("ui") ?? {});
   const modelOf = (config) => config?.model || accountModel || choices[0]?.id || "";
   const readyFor = (state, config) => state.state === "ready"
@@ -804,12 +804,11 @@ export function apply(ctx) {
   }
   function OwnerAccess({ config, onChange, disabled }) {
     const rows = choiceRows(OWNER_ACCESS, config, onChange, disabled), { unused } = connectorNames(config.claudeConnectorNames);
-    rows.splice(1, 0, h(Row, { key: "names", title: "Connectors it may read from",
-      description: "Names as in claude.ai, separated by commas; capitals must match. Allows tools whose names start with get, list, search or read. Claude can\u2019t check what they do, so name only connectors you trust. Full access ignores this list.",
-      trailing: h(Input, { label: "Connectors it may read from", value: config.claudeConnectorNames || "", maxLength: 500, placeholder: "Gmail, Google Calendar",
-        note: unused.length ? `Not used: ${unused.join(", ")}` : "",
-        disabled: disabled || config.claudeConnectors !== true, onChange: (claudeConnectorNames) => onChange({ ...config, claudeConnectorNames }) }) }));
-    return h("div", null, h(SectionTitle, { title: "Your private chats with it" }), Note(OWNER_ACCESS_NOTE), h(Group, null, ...rows));
+    return h(Stack, { gap: "var(--space-2)" }, h(SectionTitle, { title: "Your private chats with it" }), Note(OWNER_ACCESS_NOTE), h(Group, null, ...rows),
+      h(TextField, { label: "Connectors it may read from", rows: 2, maxLength: 500, value: config.claudeConnectorNames || "",
+        disabled: disabled || config.claudeConnectors !== true, onChange: (claudeConnectorNames) => onChange({ ...config, claudeConnectorNames }) }),
+      unused.length ? Note(`Not used: ${unused.join(", ")}`) : null,
+      Note("Names as in claude.ai, separated by commas, for example Gmail, Google Calendar; capitals must match. Allows tools whose names start with get, list, search or read. Claude can\u2019t check what they do, so name only connectors you trust. Full access ignores this list."));
   }
   function Create(props) {
     const { config, onChange, disabled } = props;
