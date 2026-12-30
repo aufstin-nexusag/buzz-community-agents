@@ -235,5 +235,5 @@ test("apply registers one page, one side panel and one message card", () => {
     reflect: { get: () => null },
     effect() {},
   });
-  assert.deepEqual(got, [["page", "reviews", "Reviews"], ["panel", "reviews", "Reviews"], ["card", "review", "Review"]]);
+  assert.deepEqual(got, [["page", "reviews", "Team reviews"], ["panel", "reviews", "Team reviews"], ["card", "review", "Review"]]);
 });
