@@ -9,7 +9,9 @@
 // Apache-2.0. Kept: the Claude provider, its sign-in, models, sessions and queue, and the parts of
 // kit/buzz-ui.js its screens use. Changed: only Claude, with its own plugin id and working folders;
 // no usage counters, quotas or service for other plugins; the owner access below is ours; another
-// plugin can't wake the agent; and an agent moved here from another harness keeps its instructions.
+// plugin can't wake the agent; an agent moved here from another harness keeps its instructions, and new
+// instructions start a new session; and a turn without connectors runs with ENABLE_CLAUDEAI_MCP_SERVERS
+// set to false, the one difference in how an ordinary turn starts Claude.
 export const inject = ["agents", "host", "react", "settingsCards"];
 
 // ---------- Owner access (pure, so a check can run it) ----------
@@ -84,15 +86,25 @@ export async function onlyOwnerHere(kit, delivery, conversation) {
   }
 }
 
-/** Allow rules for reading from the connectors named in "Connectors it may read from". Claude Code
- * takes a `*` in an allow rule only after a literal `mcp__<server>__`, and writes a connector's name
- * there with `_` for spaces and dots. Some connectors put their own name first, as slack_read_thread. */
+/** The names in "Connectors it may read from": `servers` as Claude Code writes them in a tool's name,
+ * with `_` for spaces and dots, and the ones left `unused`. */
+export function connectorNames(text) {
+  const servers = new Set(), unused = [];
+  for (const name of String(text ?? "").split(",").map((part) => part.trim()).filter(Boolean)) {
+    const server = name.length <= 60 && /^[A-Za-z0-9 ._-]+$/.test(name)
+      ? name.replace(/^claude\.ai +/i, "").replace(/[ ._]+/g, "_").replace(/^_|_$/g, "") : "";
+    // At most 20: their rules go on a command line, which Windows limits.
+    if (server && (servers.has(server) || servers.size < 20)) servers.add(server);
+    else unused.push(name);
+  }
+  return { servers: [...servers], unused };
+}
+
+/** Allow rules for those connectors' tools that are named as reads. Claude Code takes a `*` in an allow
+ * rule only after a literal `mcp__<server>__`. Some connectors put their own name first, as
+ * slack_read_thread. Only the name is checked, not what the tool does. */
 export function connectorReads(names) {
-  const servers = String(names ?? "").split(",").map((name) => name.trim())
-    .filter((name) => name.length <= 60 && /^[A-Za-z0-9 ._-]+$/.test(name))
-    .map((name) => name.replace(/[ ._]+/g, "_").replace(/^_|_$/g, "")).filter(Boolean);
-  // The rules go on a command line, which Windows limits.
-  return [...new Set(servers)].slice(0, 20).flatMap((server) => ["", `${server.toLowerCase()}_`].flatMap((prefix) =>
+  return connectorNames(names).servers.flatMap((server) => ["", `${server.toLowerCase()}_`].flatMap((prefix) =>
     ["get", "list", "search", "read"].map((verb) => `mcp__claude_ai_${server}__${prefix}${verb}_*`)));
 }
 
@@ -147,12 +159,12 @@ export function claudeAccessArgs(access, mcpConfig) {
 }
 
 const OWNER_ACCESS = [
-  { id: "claudeConnectors", title: "Your connectors", description: "Load your claude.ai connectors and MCP servers. It can use only what you name below, or allow in your own Claude settings.",
+  { id: "claudeConnectors", title: "Your connectors", description: "Load your claude.ai connectors and MCP servers. What it may use from them is set below.",
     values: [false, true], label: (value) => (value ? "On" : "Off") },
   { id: "claudePermissions", title: "Permissions", description: "My Claude settings: your settings.json rules and default mode; the plugin\u2019s web, file and command tools need your own rules. Full access: no permission checks.",
     values: ["buzz", "own", "full"], label: (value) => ({ buzz: "Plugin default", own: "My Claude settings", full: "Full access" })[value] },
 ];
-const OWNER_ACCESS_NOTE = "Only for your own messages, in a private DM or Solo chat where you and this agent are the only members. Everywhere else it keeps the plugin\u2019s limits. In those turns it can read Buzz but post only in that chat, and can\u2019t save to its memory or hand off. This lowers the chance of your data reaching another chat by accident; it is not a security boundary. In any other chat it can still run commands on this computer, so it could open this chat, its files or Claude\u2019s saved sessions there. Whatever you pick, hidden instructions in an email or web page it reads can make it act.";
+const OWNER_ACCESS_NOTE = "Only for your own messages, in a private DM or Solo chat where you and this agent are the only members. Everywhere else it keeps the plugin\u2019s limits. In those turns it can read Buzz but post only in that chat, and can\u2019t save to its memory or hand off. This prevents accidents; it is not a wall, or a security boundary. In any other chat it can still run commands on this computer, so it could open this chat, its files or Claude\u2019s saved sessions there, or start Claude with your connectors. Whatever you pick, hidden instructions in an email or web page it reads can make it act.";
 const HELD = "I held my answer back: someone else may have joined this chat. Ask me again where only you and I are members.";
 
 // ---------- Claude's protocol and models ----------
@@ -325,11 +337,11 @@ function buzzUi(React, controls) {
         ...options.map((option) => h("option", { key: option.id, value: option.id }, option.label))));
   };
 
-  /** One line of text, for a row. */
-  const Input = ({ label, value, onChange, maxLength, placeholder, disabled }) => h("div", { style: { width: "min(18rem, 40vw)" } }, controls.Input
+  /** One line of text, for a row, with a note under it. */
+  const Input = ({ label, value, onChange, maxLength, placeholder, disabled, note }) => h("div", { style: { width: "min(18rem, 40vw)", overflowWrap: "anywhere" } }, controls.Input
     ? h(controls.Input, { "aria-label": label, value, maxLength, placeholder, disabled, onValueChange: onChange })
     : h("input", { type: "text", "aria-label": label, value, maxLength, placeholder, disabled, "data-buzz-ui": "", className: "buzz-input",
-      onChange: (event) => onChange(event.target.value) }));
+      onChange: (event) => onChange(event.target.value) }), h("div", { role: "status", className: "text-body-sm text-secondary" }, note));
 
   const TextField = ({ label, optional = false, value, onChange, rows, maxLength, disabled }) => {
     const id = React.useId();
@@ -363,6 +375,10 @@ const WORK_FOLDER = "~/.buzz/my-claude/";
 // environment is taken out before `claude` starts.
 const CLAUDE_ENV = { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHROPIC_BASE_URL: null, CLAUDE_CODE_OAUTH_TOKEN: null,
   CLAUDE_CODE_USE_BEDROCK: null, CLAUDE_CODE_USE_VERTEX: null, CLAUDE_CODE_USE_FOUNDRY: null };
+// A turn can run `claude` itself with the person's sign-in, and that one would load their connectors.
+// So a turn without connectors passes this on to whatever it starts. It prevents an accident; a
+// command can undo it.
+const NO_CONNECTORS_ENV = { ...CLAUDE_ENV, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
 
 export function apply(ctx) {
   const { agents, host, react: R } = ctx;
@@ -587,13 +603,15 @@ export function apply(ctx) {
    * passes `stillPrivate` and gets only the Buzz tools it may use. */
   async function context(delivery, conversation, runtime, settings, slot, folder, stillPrivate) {
     const generation = runtime.generation;
-    const saved = runtime.sessions.get(slot);
-    const previous = settings.freshSessionAfter && saved?.turns >= settings.freshSessionAfter ? undefined : saved;
+    const saved = runtime.sessions.get(slot), instructions = delivery.config?.instructions || "";
+    // A session keeps the instructions it began with, so new ones, saved here or from the agent's own
+    // draft, begin another.
+    const previous = saved?.instructions !== instructions || (settings.freshSessionAfter && saved.turns >= settings.freshSessionAfter) ? undefined : saved;
     const cwd = await host.resolveDirectory(WORK_FOLDER + delivery.agent.key + folder);
     const prompt = await kit.turnPrompt(delivery, conversation, { cursor: previous?.cursor });
     try {
       const text = limitReplyContext(prompt.text, settings.contextMessageLimit);
-      const system = await kit.systemPrompt(delivery, { scope: settings.scope, cwd, tools: true, instructions: delivery.config?.instructions || "" });
+      const system = await kit.systemPrompt(delivery, { scope: settings.scope, cwd, tools: true, instructions });
       let finalSent = false;
       const buzz = kit.tools(delivery.agent, conversation, { read: (path) => host.readFile(path, { cwd }) });
       const handler = stillPrivate ? privateTurnTools(buzz, conversation.channel, stillPrivate) : buzz;
@@ -606,7 +624,7 @@ export function apply(ctx) {
       });
       const remember = (id) => {
         if (disposed || generation !== runtime.generation) return;
-        runtime.sessions.set(slot, { id, cursor: prompt.cursor, turns: (previous?.turns ?? 0) + 1 });
+        runtime.sessions.set(slot, { id, instructions, cursor: prompt.cursor, turns: (previous?.turns ?? 0) + 1 });
       };
       return { previous, cwd, prompt: { ...prompt, text }, system, server, remember, finalSent: () => finalSent };
     } catch (error) {
@@ -648,7 +666,7 @@ export function apply(ctx) {
       if (effort) args.push("--effort", effort);
       if (turn.previous) args.push("--resume", turn.previous.id);
       let stdout = "", protocolError = false;
-      process = await spawn(args, { cwd: turn.cwd, onStdout: (chunk) => {
+      process = await spawn(args, { cwd: turn.cwd, env: access.connectors ? CLAUDE_ENV : NO_CONNECTORS_ENV, onStdout: (chunk) => {
         if (!stream) { stdout += chunk; if (stdout.length > PROTOCOL_LIMIT) void stop(); return; }
         try { stream.read(chunk); } catch { protocolError = true; void close(); }
       } });
@@ -680,8 +698,8 @@ export function apply(ctx) {
       if (!delivery.signal.aborted && delivery.current()) turn.remember(result.session_id);
       if (turn.finalSent() || over() || !(result.result?.trim() || refused)) return;
       // Someone may have joined while it worked.
-      const answer = !access.widened || await stillPrivate() ? result.result : HELD;
-      if (!over() && answer?.trim()) await kit.reply(delivery.agent, conversation, answer);
+      const safe = !access.widened || await stillPrivate();
+      if (!over()) await kit.reply(delivery.agent, conversation, safe && result.result?.trim() ? result.result : HELD);
     } catch (error) {
       runtime.sessions.delete(slot);
       if (!stopped) throw error;
@@ -785,10 +803,11 @@ export function apply(ctx) {
     return h("div", null, h(SectionTitle, { title: "Conversations" }), h(Group, null, ...rows));
   }
   function OwnerAccess({ config, onChange, disabled }) {
-    const rows = choiceRows(OWNER_ACCESS, config, onChange, disabled);
+    const rows = choiceRows(OWNER_ACCESS, config, onChange, disabled), { unused } = connectorNames(config.claudeConnectorNames);
     rows.splice(1, 0, h(Row, { key: "names", title: "Connectors it may read from",
-      description: "Names as they appear in claude.ai, separated by commas. Sending, creating, changing and deleting stay refused.",
+      description: "Names as in claude.ai, separated by commas; capitals must match. Allows tools whose names start with get, list, search or read. Claude can\u2019t check what they do, so name only connectors you trust. Full access ignores this list.",
       trailing: h(Input, { label: "Connectors it may read from", value: config.claudeConnectorNames || "", maxLength: 500, placeholder: "Gmail, Google Calendar",
+        note: unused.length ? `Not used: ${unused.join(", ")}` : "",
         disabled: disabled || config.claudeConnectors !== true, onChange: (claudeConnectorNames) => onChange({ ...config, claudeConnectorNames }) }) }));
     return h("div", null, h(SectionTitle, { title: "Your private chats with it" }), Note(OWNER_ACCESS_NOTE), h(Group, null, ...rows));
   }
@@ -813,7 +832,7 @@ export function apply(ctx) {
       setBusy(true);
       try {
         await save(config);
-        if (["instructions", "scope", "claudeConnectors", "claudeConnectorNames", "claudePermissions"].some((key) => Object.hasOwn(draft, key))) resetSessions(runtimes.get(agent.key));
+        if (["scope", "claudeConnectors", "claudeConnectorNames", "claudePermissions"].some((key) => Object.hasOwn(draft, key))) resetSessions(runtimes.get(agent.key));
         setDraft({});
         setError("");
       } catch (reason) {
