@@ -104,7 +104,7 @@ function reviewOf(text) {
   const asked = head && /^(.*?\?)(?=\s|$)\s*(?:our read:\s*)?(.*)$/i.exec(head[3]);
   if (!asked) return null;
   const ifYes = lines.slice(1).map((line) => /^(?:[-•]\s*)?if yes\s*:\s*(\S.*)$/i.exec(line)).find(Boolean);
-  return { practice: !!head[1], question: asked[1], ourRead: asked[2], ifYes: ifYes ? ifYes[1] : "" };
+  return { practice: !!head[1], who: head[2].trim(), question: asked[1], ourRead: asked[2], ifYes: ifYes ? ifYes[1] : "" };
 }
 
 /** What a message asks, or null when it asks nothing:
@@ -117,7 +117,9 @@ function askOf(text, first = text) {
   if (review) {
     const plain = (words) => linesOf(words)[0] || "";
     const more = [review.ourRead && `Our read: ${plain(review.ourRead)}`, review.ifYes && `If yes: ${plain(review.ifYes)}`].filter(Boolean).join(" ");
-    return { kind: review.practice ? "practice" : "review", text: cut(plain(review.question) || review.question, 220), more: cut(more, 260) };
+    // Reviews are written "Review for <names>: may we ...?": on its own the question starts with a capital.
+    const question = (plain(review.question) || review.question).replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
+    return { kind: review.practice ? "practice" : "review", who: plain(review.who), text: cut(question, 220), more: cut(more, 260) };
   }
   const line = linesOf(text).find((one) => ASKS.test(withoutAddresses(one)));
   return line ? { kind: "question", text: cut(line, 220), more: "" } : null;
@@ -230,7 +232,10 @@ function workIn(rooms, events, isBot, relayAuthor, since, viewer) {
     const said = threads.textNow(event);
     if (said === null) continue;
     // A message that is only a picture or a file is still the agent's latest word there.
-    const text = firstLine(said) || attachedTo(event, said);
+    // A review asked of somebody reads as what happened: "Asked @ayman: May we ...?", not as the post's own form.
+    const review = askOf(said, event.content);
+    const asked = review && review.kind !== "question" ? `Asked ${review.who}${review.kind === "practice" ? " (practice)" : ""}: ${review.text}` : "";
+    const text = (asked ? cut(asked, 170) : firstLine(said)) || attachedTo(event, said);
     if (!text) continue;
     const root = rootOf(event) || "";
     const key = `${root || event.id}:${by}`;
