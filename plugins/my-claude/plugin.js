@@ -8,18 +8,19 @@
 // Ported from Black 4 Local Subscriptions (joeyblack4/black4-buzz, subscriptions/src at 6ae5ef9),
 // Apache-2.0. Kept: the Claude provider, its sign-in, models, sessions and queue, and the parts of
 // kit/buzz-ui.js its screens use. Changed: only Claude, with its own plugin id and working folders;
-// no usage counters, quotas or service for other plugins; the owner access below is ours; and an
-// agent moved here from another harness keeps its instructions.
+// no usage counters, quotas or service for other plugins; the owner access below is ours; another
+// plugin can't wake the agent; and an agent moved here from another harness keeps its instructions.
 export const inject = ["agents", "host", "react", "settingsCards"];
 
 // ---------- Owner access (pure, so a check can run it) ----------
 //
 // The agent's Settings, "Your private chats with it". A turn widens only when the agent's own owner
-// wrote the message that woke it, as a mention, AND the conversation's only members are the owner
-// and this agent (a 1:1 DM, or a Solo chat with just this agent), so no one else's messages are in
-// its context. Any other turn, and any turn where either can't be told, gets the plugin's usual
-// flags. Widened turns keep their own Claude session and their own working folder. This keeps owner
-// data from leaking by accident; it is not a security boundary.
+// wrote the message that woke it, as a mention, AND the conversation is private with only the owner
+// and this agent in it (a 1:1 DM, or a Solo chat with just this agent), so no one else reads it or
+// writes in it. Any other turn, and any turn where either can't be told, gets the plugin's usual
+// flags. Widened turns keep their own Claude session and their own working folder, only read with
+// Buzz's tools, and post only in that chat while it is still private. This keeps owner data from
+// leaking by accident; it is not a security boundary.
 const CLAUDE_TOOLS = "Read,Glob,Grep,Bash,Edit,Write,WebFetch,WebSearch,mcp__buzz";
 const OWNER_TURN_BLOCKED = "mcp__buzz__mem_set,mcp__buzz__self_handoff";
 
@@ -28,6 +29,12 @@ export function ownerTurn(delivery) {
   const owner = delivery?.agent?.owner;
   const author = trigger?.event?.pubkey;
   return trigger?.type === "mention" && typeof owner === "string" && owner !== "" && author === owner;
+}
+
+/** Another plugin's wake says who it speaks for only in its own words, and Black 4 Core sends one for
+ * anyone who @mentions the agent. Buzz sets `from` on work the agent handed itself, never on these. */
+export function pluginWake(trigger) {
+  return trigger?.type === "plugin" && !trigger.from;
 }
 
 export function ownerAccessWanted(config) {
@@ -46,21 +53,76 @@ export function membersOnlyOwner(text, owner, self) {
   return keys.includes(owner) && keys.every((key) => key === owner || (typeof self === "string" && self !== "" && key === self));
 }
 
-/** The conversation's members, read with the agent's own member_list tool. Any failure is false. */
+/** Reads Buzz's channel_get text, which starts "<id> <name> (stream, private)". An open channel can be
+ * read by the whole community, whoever its members are. A name can hold brackets or a line break, so
+ * "open" closing any line counts as open. */
+export function channelIsPrivate(text, channel) {
+  if (typeof text !== "string" || !text.startsWith(`${channel} `)) return false;
+  const flags = /\(([^()\n]*)\)$/.exec(text.split("\n")[0])?.[1].split(", ") ?? [];
+  return flags.includes("private") && !/\((?:[^()\n]*, )?open(?:, [^()\n]*)?\)$/m.test(text);
+}
+
+/** Whether the conversation is private and only the owner's, read with the agent's own channel_get
+ * and member_list tools. Any failure is false. */
 export async function onlyOwnerHere(kit, delivery, conversation) {
   try {
     const owner = delivery?.agent?.owner;
     const self = delivery?.agent?.pubkey;
     if (typeof owner !== "string" || !owner || typeof conversation?.channel !== "string" || !conversation.channel) return false;
     const handler = kit.tools(delivery.agent, conversation, { read: async () => { throw new Error("No files here."); } });
-    const response = await handler({ jsonrpc: "2.0", id: 1, method: "tools/call",
-      params: { name: "member_list", arguments: { channel: conversation.channel, limit: 5 } } });
-    const result = response?.result;
-    if (!result || result.isError || !Array.isArray(result.content)) return false;
-    return membersOnlyOwner(result.content.find((part) => part?.type === "text")?.text, owner, self);
+    const read = async (name, more) => {
+      const response = await handler({ jsonrpc: "2.0", id: 1, method: "tools/call",
+        params: { name, arguments: { channel: conversation.channel, ...more } } });
+      const result = response?.result;
+      if (!result || result.isError || !Array.isArray(result.content)) return undefined;
+      return result.content.find((part) => part?.type === "text")?.text;
+    };
+    return channelIsPrivate(await read("channel_get"), conversation.channel)
+      && membersOnlyOwner(await read("member_list", { limit: 5 }), owner, self);
   } catch {
     return false;
   }
+}
+
+/** Allow rules for reading from the connectors named in "Connectors it may read from". Claude Code
+ * takes a `*` in an allow rule only after a literal `mcp__<server>__`, and writes a connector's name
+ * there with `_` for spaces and dots. Some connectors put their own name first, as slack_read_thread. */
+export function connectorReads(names) {
+  const servers = String(names ?? "").split(",").map((name) => name.trim())
+    .filter((name) => name.length <= 60 && /^[A-Za-z0-9 ._-]+$/.test(name))
+    .map((name) => name.replace(/[ ._]+/g, "_").replace(/^_|_$/g, "")).filter(Boolean);
+  // The rules go on a command line, which Windows limits.
+  return [...new Set(servers)].slice(0, 20).flatMap((server) => ["", `${server.toLowerCase()}_`].flatMap((prefix) =>
+    ["get", "list", "search", "read"].map((verb) => `mcp__claude_ai_${server}__${prefix}${verb}_*`)));
+}
+
+// Buzz's tools a widened turn may call, besides `send` in its own chat. By name, so one Buzz or another
+// plugin adds later stays refused: a watch, a timer, an edit or a canvas can all carry text elsewhere.
+const PRIVATE_TURN_READS = new Set(["buzz_help", "agent_read", "team_read", "read", "search", "channel_list", "channel_get",
+  "workspace_list", "workspace_conversations", "conversation_workspace", "member_list", "users", "mem_get", "notes_get",
+  "canvas_get", "canvas_history", "media_get", "interest_show", "interest_list", "watch_show", "watch_list", "wake_list"]);
+
+/** Buzz's tools as a widened turn gets them: those reads, and `send` in `channel` while `stillPrivate`. */
+export function privateTurnTools(handler, channel, stillPrivate) {
+  return async (message) => {
+    const { id, method, params } = message ?? {};
+    const refuse = (text) => ({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: true } });
+    if (method === "tools/list") {
+      const response = await handler(message);
+      const tools = response?.result?.tools?.filter?.(({ name }) => name === "send" || PRIVATE_TURN_READS.has(name)) ?? [];
+      return { ...response, result: { ...response?.result, tools } };
+    }
+    if (method === "initialize" || method === "ping" || /^notifications\//.test(method)) return handler(message);
+    if (method !== "tools/call") return { jsonrpc: "2.0", id, error: { code: -32601, message: `No method ${method}` } };
+    const { name, arguments: args } = params ?? {};
+    if (PRIVATE_TURN_READS.has(name)) return handler(message);
+    if (name !== "send") return refuse(`${name} is off in your owner's private chat: here you can read, and send in this chat.`);
+    const to = typeof args?.channel === "string" ? args.channel.trim() : args?.channel;
+    if (to !== undefined && to !== "" && to !== channel) return refuse("In your owner's private chat you can send only in this chat: leave out channel.");
+    if (!await stillPrivate()) return refuse("Not sent: this chat is no longer only you and your owner. Don't put private content in your answer.");
+    // With no channel named, a reply goes to its message's channel, wherever that is.
+    return handler(typeof args?.reply === "string" && args.reply.trim() ? { ...message, params: { ...params, arguments: { ...args, channel } } } : message);
+  };
 }
 
 export function claudeAccess(delivery, privateChat) {
@@ -68,14 +130,14 @@ export function claudeAccess(delivery, privateChat) {
   const mine = ownerTurn(delivery) && privateChat === true;
   const connectors = mine && config?.claudeConnectors === true;
   const permissions = mine && ["own", "full"].includes(config?.claudePermissions) ? config.claudePermissions : "buzz";
-  return { connectors, permissions, widened: connectors || permissions !== "buzz" };
+  return { connectors, permissions, widened: connectors || permissions !== "buzz", reads: connectors ? connectorReads(config.claudeConnectorNames) : [] };
 }
 
 export function claudeAccessArgs(access, mcpConfig) {
-  const args = [];
+  const args = [], reads = access.reads ?? [];
   if (access.permissions === "full") args.push("--permission-mode", "bypassPermissions");
-  else if (access.permissions === "own") args.push("--allowedTools", "mcp__buzz");
-  else args.push("--permission-mode", "dontAsk", "--tools", "default", "--allowedTools", CLAUDE_TOOLS);
+  else if (access.permissions === "own") args.push("--allowedTools", ["mcp__buzz", ...reads].join(","));
+  else args.push("--permission-mode", "dontAsk", "--tools", "default", "--allowedTools", [CLAUDE_TOOLS, ...reads].join(","));
   if (!access.connectors) args.push("--strict-mcp-config");
   // A widened turn can't save to the agent's Buzz memory (it goes into every turn's system prompt)
   // or hand itself off to another conversation, so its data stays in this chat.
@@ -85,12 +147,13 @@ export function claudeAccessArgs(access, mcpConfig) {
 }
 
 const OWNER_ACCESS = [
-  { id: "claudeConnectors", title: "Your connectors", description: "Load your claude.ai connectors and MCP servers. Each call still needs Full access or an allow rule in your Claude settings.",
+  { id: "claudeConnectors", title: "Your connectors", description: "Load your claude.ai connectors and MCP servers. It can use only what you name below, or allow in your own Claude settings.",
     values: [false, true], label: (value) => (value ? "On" : "Off") },
-  { id: "claudePermissions", title: "Permissions", description: "My Claude settings: your settings.json rules and default mode, plus Buzz tools. Full access: no permission checks.",
+  { id: "claudePermissions", title: "Permissions", description: "My Claude settings: your settings.json rules and default mode; the plugin\u2019s web, file and command tools need your own rules. Full access: no permission checks.",
     values: ["buzz", "own", "full"], label: (value) => ({ buzz: "Plugin default", own: "My Claude settings", full: "Full access" })[value] },
 ];
-const OWNER_ACCESS_NOTE = "Only for your own messages in a DM or Solo chat where you and this agent are the only members. Everywhere else it keeps the plugin\u2019s limits. Those turns can\u2019t save to the agent\u2019s memory or hand off. This keeps your data out of other chats by accident; it is not a security boundary: a turn can still use this computer, and Full access follows what it reads, such as an email or a web page.";
+const OWNER_ACCESS_NOTE = "Only for your own messages, in a private DM or Solo chat where you and this agent are the only members. Everywhere else it keeps the plugin\u2019s limits. In those turns it can read Buzz but post only in that chat, and can\u2019t save to its memory or hand off. This lowers the chance of your data reaching another chat by accident; it is not a security boundary. In any other chat it can still run commands on this computer, so it could open this chat, its files or Claude\u2019s saved sessions there. Whatever you pick, hidden instructions in an email or web page it reads can make it act.";
+const HELD = "I held my answer back: someone else may have joined this chat. Ask me again where only you and I are members.";
 
 // ---------- Claude's protocol and models ----------
 
@@ -262,6 +325,12 @@ function buzzUi(React, controls) {
         ...options.map((option) => h("option", { key: option.id, value: option.id }, option.label))));
   };
 
+  /** One line of text, for a row. */
+  const Input = ({ label, value, onChange, maxLength, placeholder, disabled }) => h("div", { style: { width: "min(18rem, 40vw)" } }, controls.Input
+    ? h(controls.Input, { "aria-label": label, value, maxLength, placeholder, disabled, onValueChange: onChange })
+    : h("input", { type: "text", "aria-label": label, value, maxLength, placeholder, disabled, "data-buzz-ui": "", className: "buzz-input",
+      onChange: (event) => onChange(event.target.value) }));
+
   const TextField = ({ label, optional = false, value, onChange, rows, maxLength, disabled }) => {
     const id = React.useId();
     return h("div", { "data-buzz-ui": "", className: "buzz-field" },
@@ -281,7 +350,7 @@ function buzzUi(React, controls) {
     icon(LOADER, 16, { className: "motion-safe:animate-spin" }), text);
   /** A value a row shows but does not change. */
   const Value = (text) => h("span", { className: "text-body-sm" }, text);
-  return { SectionTitle, Header, Group, Row, Button, Pill, TextField, Stack, Actions, Note, ErrorLine, Status, Value };
+  return { SectionTitle, Header, Group, Row, Button, Pill, Input, TextField, Stack, Actions, Note, ErrorLine, Status, Value };
 }
 
 // ---------- The plugin ----------
@@ -468,8 +537,10 @@ export function apply(ctx) {
   }
   async function schedule(delivery) {
     if (disposed || delivery.signal.aborted || !delivery.current()) return;
+    // Answers only its owner and the owner's other agents. Buzz admits no one else's mention, so what is
+    // left is another plugin's wake. Buzz's own timers and watches, which the owner set up, still run.
+    if (pluginWake(delivery.trigger)) { delivery.ignored?.(); return; }
     const settings = conversationSettings(delivery.config);
-    // Buzz admits only the owner's own messages, and those of the owner's other agents.
     const conversation = await kit.conversation(delivery, settings.scope);
     if (!conversation) { delivery.ignored?.(); return; }
     if (disposed || delivery.signal.aborted || !delivery.current()) return;
@@ -512,8 +583,9 @@ export function apply(ctx) {
 
   // ----- One turn -----
 
-  /** `slot` names the Claude session; `folder` is added to the agent's working folder. */
-  async function context(delivery, conversation, runtime, settings, slot, folder) {
+  /** `slot` names the Claude session; `folder` is added to the agent's working folder. A widened turn
+   * passes `stillPrivate` and gets only the Buzz tools it may use. */
+  async function context(delivery, conversation, runtime, settings, slot, folder, stillPrivate) {
     const generation = runtime.generation;
     const saved = runtime.sessions.get(slot);
     const previous = settings.freshSessionAfter && saved?.turns >= settings.freshSessionAfter ? undefined : saved;
@@ -523,7 +595,8 @@ export function apply(ctx) {
       const text = limitReplyContext(prompt.text, settings.contextMessageLimit);
       const system = await kit.systemPrompt(delivery, { scope: settings.scope, cwd, tools: true, instructions: delivery.config?.instructions || "" });
       let finalSent = false;
-      const handler = kit.tools(delivery.agent, conversation, { read: (path) => host.readFile(path, { cwd }) });
+      const buzz = kit.tools(delivery.agent, conversation, { read: (path) => host.readFile(path, { cwd }) });
+      const handler = stillPrivate ? privateTurnTools(buzz, conversation.channel, stillPrivate) : buzz;
       const server = await host.serveMcp(async (message) => {
         delivery.signal.throwIfAborted();
         const response = await handler(message);
@@ -549,17 +622,22 @@ export function apply(ctx) {
     if (over()) return;
     const access = claudeAccess(delivery, privateChat);
     const slot = access.widened ? `${conversation.key}\u0000owner` : conversation.key;
-    let turn, process, closing, consumed = false, stopped = false;
+    let turn, process, closing, consumed = false, stopped = false, refused = false;
+    const stillPrivate = async () => {
+      const yes = await onlyOwnerHere(kit, delivery, conversation);
+      if (!yes) refused = true;
+      return yes;
+    };
     const close = () => (closing ??= process?.kill());
     const stop = async () => { stopped = true; await close(); };
     delivery.signal.addEventListener("abort", stop, { once: true });
     delivery.interruptible?.(stop);
     try {
-      turn = await context(delivery, conversation, runtime, settings, slot, access.widened ? "-owner" : "");
+      turn = await context(delivery, conversation, runtime, settings, slot, ...(access.widened ? ["-owner", stillPrivate] : [""]));
       if (stopped || over()) return;
       const model = delivery.model || modelOf(delivery.config);
       const effort = delivery.effort || delivery.config?.effort;
-      const stream = windows && turn.system.length > 24_000 ? claudePromptStream() : null;
+      const stream = windows && turn.system.length > 24_000 - access.reads.join(",").length ? claudePromptStream() : null;
       const { url, headers } = turn.server;
       const args = ["-p", ...(stream
         ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--system-prompt-snapshot", "off"]
@@ -600,7 +678,10 @@ export function apply(ctx) {
       const result = stream ? stream.result() : JSON.parse(stdout);
       if (!result || result.is_error || !result.session_id) throw new Error("Claude did not complete successfully.");
       if (!delivery.signal.aborted && delivery.current()) turn.remember(result.session_id);
-      if (!turn.finalSent() && delivery.current() && !delivery.signal.aborted && result.result?.trim()) await kit.reply(delivery.agent, conversation, result.result);
+      if (turn.finalSent() || over() || !(result.result?.trim() || refused)) return;
+      // Someone may have joined while it worked.
+      const answer = !access.widened || await stillPrivate() ? result.result : HELD;
+      if (!over() && answer?.trim()) await kit.reply(delivery.agent, conversation, answer);
     } catch (error) {
       runtime.sessions.delete(slot);
       if (!stopped) throw error;
@@ -614,7 +695,7 @@ export function apply(ctx) {
 
   // ----- Screens -----
 
-  const { SectionTitle, Header, Group, Row, Button, Pill, TextField, Stack, Actions, Note, ErrorLine, Status, Value } =
+  const { SectionTitle, Header, Group, Row, Button, Pill, Input, TextField, Stack, Actions, Note, ErrorLine, Status, Value } =
     buzzUi(R, ctx.reflect?.get?.("ui") ?? {});
   const modelOf = (config) => config?.model || accountModel || choices[0]?.id || "";
   const readyFor = (state, config) => state.state === "ready"
@@ -704,8 +785,12 @@ export function apply(ctx) {
     return h("div", null, h(SectionTitle, { title: "Conversations" }), h(Group, null, ...rows));
   }
   function OwnerAccess({ config, onChange, disabled }) {
-    return h("div", null, h(SectionTitle, { title: "Your private chats with it" }), Note(OWNER_ACCESS_NOTE),
-      h(Group, null, ...choiceRows(OWNER_ACCESS, config, onChange, disabled)));
+    const rows = choiceRows(OWNER_ACCESS, config, onChange, disabled);
+    rows.splice(1, 0, h(Row, { key: "names", title: "Connectors it may read from",
+      description: "Names as they appear in claude.ai, separated by commas. Sending, creating, changing and deleting stay refused.",
+      trailing: h(Input, { label: "Connectors it may read from", value: config.claudeConnectorNames || "", maxLength: 500, placeholder: "Gmail, Google Calendar",
+        disabled: disabled || config.claudeConnectors !== true, onChange: (claudeConnectorNames) => onChange({ ...config, claudeConnectorNames }) }) }));
+    return h("div", null, h(SectionTitle, { title: "Your private chats with it" }), Note(OWNER_ACCESS_NOTE), h(Group, null, ...rows));
   }
   function Create(props) {
     const { config, onChange, disabled } = props;
@@ -728,7 +813,7 @@ export function apply(ctx) {
       setBusy(true);
       try {
         await save(config);
-        if (["scope", "claudeConnectors", "claudePermissions"].some((key) => Object.hasOwn(draft, key))) resetSessions(runtimes.get(agent.key));
+        if (["instructions", "scope", "claudeConnectors", "claudeConnectorNames", "claudePermissions"].some((key) => Object.hasOwn(draft, key))) resetSessions(runtimes.get(agent.key));
         setDraft({});
         setError("");
       } catch (reason) {

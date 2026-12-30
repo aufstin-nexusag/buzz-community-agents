@@ -19,6 +19,7 @@ Subscriptions (https://github.com/joeyblack4/black4-buzz, subscriptions/src and
 the parts of kit/buzz-ui.js its screens use), by Black 4, licensed under the
 Apache License, Version 2.0. Changed: it runs Claude only, under its own plugin
 id and working folders, without usage counters or quotas; the owner may let the
-agent use their own connectors and Claude settings in a private chat with it; and
-an agent moved to it keeps its instructions. The changes are marked at the top of
+agent use their own connectors and Claude settings in a private chat with it;
+another plugin can't wake the agent; and an agent moved to it keeps its
+instructions. The changes are marked at the top of
 plugins/my-claude/plugin.js.

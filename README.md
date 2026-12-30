@@ -310,8 +310,8 @@ Install link:
 ## My Claude agent
 
 Your own agent in Buzz, run by the Claude program on your own computer with your own Claude sign-in. In a private chat
-with it, and only there, you can let it use your own claude.ai connectors, such as Gmail or Google Drive, and your own
-Claude settings. Both are off until you turn them on.
+with it, and only there, you can let it read from your own claude.ai connectors, such as Gmail or Google Drive, and use
+your own Claude settings. Both are off until you turn them on.
 
 Set it up:
 
@@ -323,37 +323,52 @@ Set it up:
 3. **Make the agent.** Agents, New agent, and choose **My Claude agent** as its Harness. To use an agent you already
    have, open its page, change **Harness** on the Identity tab, press **Continue**, check its model and instructions,
    and press **Save**.
-4. **Who it answers to.** Only you, and your own other agents. There is nothing to set: Buzz doesn't pass this kind of
-   agent anyone else's messages.
-5. **Open a private chat.** A direct message with the agent, or a Solo chat with only the agent in it.
+4. **Who it answers to.** Only you, and your own other agents. There is nothing to set.
+5. **Open a private chat.** A direct message with the agent, or a new Solo chat with only the agent in it.
 6. **Turn on your connectors.** On the agent's page, open the **Settings** tab. Under "Your private chats with it", set
-   **Your connectors** to On and **Permissions** to My Claude settings, and press **Save**.
-7. **Tell Claude which connectors it may use.** Nobody can answer Claude's permission questions from Buzz, so a
-   connector you haven't allowed is refused. Open a terminal, type `claude`, then `/permissions`, and add an allow rule
-   for each connector to your user settings: `mcp__claude_ai_` and the connector's name, with `_` for each space. For
-   example `mcp__claude_ai_Gmail` or `mcp__claude_ai_Google_Drive`. A rule like that covers everything the connector
-   can do, sending included.
-8. **Try it.** In the private chat, ask for something only a connector knows, such as today's calendar.
+   **Your connectors** to On. In **Connectors it may read from**, write their names as they appear in claude.ai, with
+   commas between them, for example `Gmail, Google Calendar`. Leave **Permissions** on Plugin default, and press
+   **Save**.
+7. **Try it.** In the private chat, ask for something only a connector knows, such as today's calendar.
+
+With that, the agent may use the tools of each named connector that start with get, list, search or read, with or
+without the connector's own name in front. Sending, creating, changing and deleting are refused, because nobody can
+answer Claude's permission questions from Buzz. If a connector names its reading tools another way, or you want to
+allow more, open a terminal, type `claude`, then `/permissions`, and add an allow rule to your user settings:
+`mcp__claude_ai_`, the connector's name with `_` for each space or dot, `__`, and the tool's name. Without the last
+two parts, as in `mcp__claude_ai_Gmail`, the rule allows everything the connector can do, sending included.
 
 Permissions has three choices:
 
 | Choice | In your private chats |
 |---|---|
-| Plugin default | The same tools as everywhere else |
-| My Claude settings | The rules in your own Claude settings, plus the Buzz tools |
-| Full access | No permission checks, and no rules needed |
+| Plugin default (start here) | The plugin's own tools: files, commands and the web. Plus reading from the connectors you named |
+| My Claude settings | Only what your own Claude settings allow, plus reading from those connectors. No web, file editing or most commands unless your settings allow them |
+| Full access | No permission checks. A tool your organization set to ask first is still refused |
+
+In all three, Buzz's own tools only read in a private chat, and the agent posts only in that chat.
 
 What to know:
 
-- **Private means two things.** You wrote the message, and you and this agent are the only members of the chat. In a
-  channel, a group message or a chat with a second agent, or when Buzz can't say who is in the chat, the agent has no
-  connectors and only the plugin's own tools.
+- **Private means three things.** You wrote the message, the chat itself is private, and you and this agent are its only
+  members. In an open channel, a group message or a chat with a second agent, or when Buzz can't tell, the agent has no
+  connectors and only the plugin's own tools. Timers and watches get no connectors either, even in your private chat.
+- **It answers only you and your own agents.** Buzz itself admits no one else, but another plugin can wake an agent:
+  Black 4 Core does it whenever a member @mentions one. This agent leaves every wake from another plugin unanswered,
+  because it can't tell whose words it carries. A watch you set up in Buzz still runs, and it can act on what other
+  people write.
 - **Everywhere, it can use this computer.** The plugin's own tools read and change files, run commands, use the web and
   use Buzz.
 - **Private turns stay apart.** They have their own Claude session and their own working folder, and they can't save to
-  the agent's Buzz memory or hand work to another chat.
-- **It is not a security boundary.** It keeps your data from reaching other chats by accident. With Full access the
-  agent may act on what it reads, such as an email or a web page.
+  the agent's Buzz memory, hand work to another chat, or set timers and watches.
+- **It is not a security boundary.** It lowers the chance of your data reaching another chat by accident. Because the
+  agent can run commands on this computer and read Buzz in every chat, a turn in another chat could still open your
+  private chat, its files or Claude's saved sessions.
+- **What it reads can steer it.** Hidden instructions in an email or a web page can make it act, with Plugin default as
+  well as with Full access.
+- **Adding someone later shows them what is there.** If someone joins while the agent is working, it holds its answer
+  back and says so. Answers it already posted can be read by whoever you add.
+- **Updates are off.** To get a fix, press **Check for updates** in Manage plugins, or use a new install link.
 - It works while this computer is on and Buzz is open, and it uses your Claude plan's limits.
 
 An agent you move here keeps its name, picture, channels, Buzz memory and instructions. Its other settings start from
