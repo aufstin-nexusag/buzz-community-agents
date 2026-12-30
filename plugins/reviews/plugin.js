@@ -210,7 +210,8 @@ function posterOf(event, relayAuthor) {
   return relayAuthor && event.pubkey === relayAuthor && owners.length === 1 && POSTERS.has(owners[0][1]) ? owners[0][1] : undefined;
 }
 
-const IMAGE_MARKUP = /!\[([^\]\n]*)\]\(\s*<?([^\s<>)]+)>?[^)\n]*\)/g;
+// An image's words may hold brackets and line breaks, but not a blank line, the next row or another image.
+const IMAGE_MARKUP = /!\[((?:[^\]\n!]|!(?!\[)|\n(?!\s*(?:\n|[-•*]\s|reply yes or no\b))|\](?!\(\s*<?[a-z][a-z0-9+.-]*:))*)\]\(\s*<?([^\s<>)]+)>?[^)\n]*\)/gi;
 const IMAGE_FILE = /\/media\/[0-9a-f]{64}\.(?:png|jpe?g|gif|webp|avif)$/i;
 /** The pictures a post carries: its attachment tags, images in its text, and plain links to a picture in Buzz's own
  * storage. Only addresses are read here. mediaSrc decides which of them may load. */
@@ -218,7 +219,7 @@ function picturesOf(text, tags) {
   const found = new Map();
   const add = (address, alt) => {
     const url = httpsUrl(address) && new URL(address).href;
-    const said = String(alt || "").trim().slice(0, 300);
+    const said = String(alt || "").replace(/\\([[\]])/g, "$1").replace(/\s+/g, " ").trim().slice(0, 300);
     if (url) found.set(url, (found.get(url) || "") || (/^(image|picture|photo|screenshot)?$/i.test(said) ? "" : said));
   };
   for (const tag of tags) {
@@ -714,6 +715,9 @@ export function apply(ctx) {
   const MINE_DAYS = 45, ROOM_DAYS = 14, PAGE = 500, MAX_PAGES = 8;
   const FOLLOWED = 150; // Reviews whose answers are followed as they come in; answers to older ones are read once.
   const MINE = 200, LATE_MS = 15000;
+  // Seconds after which Buzz won't resend a message, and after which the relay refuses it as too old (15 minutes, with room
+  // for a wrong clock). Until then an unconfirmed answer can still arrive, so no different one is taken.
+  const RESEND = 14 * 60, GONE = 20 * 60;
   const nowSeconds = () => Math.floor(Date.now() / 1000);
 
   let version = 0;
@@ -757,7 +761,7 @@ export function apply(ctx) {
         let { unsent } = item;
         const note = live.notes[event.id];
         // Handed to Buzz, yet neither in the thread nor among Buzz's own unsent messages: not known to have arrived.
-        if (!unsent && note && note.sent && !(item.answer && item.answer.by === live.viewer)) unsent = { verdict: note.verdict, comment: note.comment, by: live.viewer, at: note.at / 1000, id: note.sent, state: "unknown" };
+        if (!unsent && note && note.sent && !arrived(live, note.sent) && !(item.answer && item.answer.by === live.viewer)) unsent = { verdict: note.verdict, comment: note.comment, by: live.viewer, at: note.at / 1000, id: note.sent, state: "unknown" };
         if (unsent && unsent.state === "sending" && live.late.has(unsent.id)) unsent = { ...unsent, state: "unknown" };
         return [{ ...item, unsent, channel, checked: live.checked.has(event.id), unread: live.unread.has(event.id), mine: item.people.includes(live.viewer) }];
       })
@@ -773,6 +777,8 @@ export function apply(ctx) {
     for (const item of posted.items)
       if (item.unsent && item.unsent.state === "unknown" && !live.looked.has(item.unsent.id)) {
         live.looked.add(item.unsent.id);
+        // Shows Undo once it can't arrive any more.
+        setTimeout(() => posted.live === live && tellPosted(), Math.max(0, (item.unsent.at + GONE - nowSeconds()) * 1000) + 1000);
         void lookFor(live, item).catch(() => {});
       }
   };
@@ -1041,7 +1047,7 @@ export function apply(ctx) {
       const isFiled = key.startsWith("filed:");
       const item = isFiled ? ((filed.parsed && filed.parsed.items) || []).find((one) => `filed:${one.id}` === key) : posted.items.find((one) => one.id === key);
       if (!item) continue;
-      const mine = isFiled ? item.status !== "open" && item.decision && item.decision.by === live.viewer && item.decision.at * 1000 > note.at - 60000 : item.answer && item.answer.by === live.viewer;
+      const mine = isFiled ? item.status !== "open" && item.decision && item.decision.by === live.viewer && item.decision.at * 1000 > note.at - 60000 : (note.sent && arrived(live, note.sent)) || (item.answer && item.answer.by === live.viewer && sameChoice(item.answer, note));
       if (mine) {
         keep(live.scope, key, null);
         if (wait && wait.phase === "failed" && !wait.saved) pending.delete(key);
@@ -1055,6 +1061,9 @@ export function apply(ctx) {
     }
   }
 
+  const canArrive = (unsent) => nowSeconds() < unsent.at + GONE;
+  const goneAt = (unsent) => new Date((unsent.at + GONE) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const arrived = (live, id) => live.confirmed.has(id) || (live.events.has(id) && !["sending", "unknown", "failed"].includes(live.events.get(id).delivery));
   /** Looks for the viewer's unconfirmed reply in the thread. Reads only. */
   async function lookFor(live, item) {
     const { id } = item.unsent;
@@ -1075,30 +1084,35 @@ export function apply(ctx) {
     return found;
   }
   /** Checks the thread again for an unconfirmed reply. Only when it isn't there is it sent again, as the very same signed
-   * message: one the relay has already is not added twice. */
+   * message: one the relay has already is not added twice. One too old for that becomes "Not sent", once it can't arrive. */
   async function sendSame(item, session) {
     sameSession(session);
     const live = posted.live;
     if (await lookFor(live, item)) return;
     const now = posted.items.find((one) => one.id === item.id);
     if (!now || now.status !== "open") return;
-    if (shownOf(now) !== shownOf(item) || now.editedAt > item.unsent.at) throw new Error("The review changed since. Undo your answer and decide it again.");
-    const { id } = item.unsent;
-    if (!session.outbox || !session.outbox.snapshot().some((one) => one.event.id === id)) {
-      // Buzz doesn't have it and the thread doesn't either, so it was never sent. The note becomes "Not sent".
-      const { sent, ...note } = live.notes[item.id] || {};
-      if (sent) keep(live.scope, item.id, note);
-      return;
+    const { unsent } = item;
+    const { id } = unsent;
+    const stale = shownOf(now) !== shownOf(item) || now.editedAt > unsent.at;
+    const held = !!session.outbox && session.outbox.snapshot().some((one) => one.event.id === id);
+    if (stale || !held || nowSeconds() > unsent.at + RESEND) {
+      if (canArrive(unsent)) throw new Error(`${stale ? "The review changed since, so it wasn't sent again." : "Buzz can't send that message again."} You can answer again from ${goneAt(unsent)}.`);
+      if (held) await session.outbox.dismiss(id);
+      sameSession(session);
+      live.events.delete(id);
+      keep(live.scope, item.id, { verdict: unsent.verdict, comment: unsent.comment || "", shown: stale ? "" : shownOf(item), at: unsent.at * 1000 });
+      throw new Error("It never reached the thread.");
     }
     live.late.delete(id);
     live.looked.delete(id);
     live.missing.delete(id);
     session.outbox.retry(id);
   }
-  /** Takes back an answer that didn't arrive: Buzz won't send it any more. */
+  /** Takes back an answer that didn't arrive: Buzz won't send it any more. An unconfirmed one is looked for first. */
   async function dropUnsent(item, session) {
     sameSession(session);
-    const { id } = item.unsent;
+    const { id, state } = item.unsent;
+    if (item.status === "open" && state === "unknown" && (await lookFor(posted.live, item))) return;
     const { outbox } = session;
     if (outbox && outbox.snapshot().some((one) => one.event.id === id)) await outbox.dismiss(id);
     if (!posted.live || posted.live.session !== session) return;
@@ -1126,7 +1140,10 @@ export function apply(ctx) {
     const now = posted.items.find((one) => one.id === item.id);
     if (!now) throw new Error("That review is gone, or you left its room.");
     // Already there, for example from another computer: the answer on screen is the one in the thread.
-    if (now.answer && now.answer.by === live.viewer) return;
+    if (now.answer && now.answer.by === live.viewer) {
+      if (sameChoice(now.answer, { verdict, comment })) return;
+      throw new Error(`Your earlier answer is in the thread: ${choiceOf(now.answer)}. To change it, delete that reply, then answer again.`);
+    }
     if (now.status !== "open") throw new Error(now.answer ? `Already answered by ${nameOf(now.answer.by)}. Nothing was sent.` : "That review is already closed. Nothing was sent.");
     if (shownOf(now) !== shownOf(item)) throw new Error("The review changed while you were deciding. Read it again; nothing was sent.");
     if (!now.mine || readOnlyChannel(now.channel)) throw new Error("You can't answer this review here.");
@@ -1320,6 +1337,7 @@ export function apply(ctx) {
 
   const DOING = { approved: "Approving", changes: "Asking for changes", rejected: "Rejecting" };
   const CHOICE = { approved: "Approve", changes: "Request changes", rejected: "Reject" };
+  const sameChoice = (a, b) => a.verdict === b.verdict && (a.comment || "") === (b.comment || "");
   const choiceOf = ({ verdict, comment }) => `${CHOICE[verdict]}${comment ? `, "${comment}"` : ""}`;
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -1352,7 +1370,9 @@ export function apply(ctx) {
   }
 
   /** `roomy`: the comment box is open from the start (page and panel); in a message it opens when it is needed. */
-  function Decide({ entry, roomy }) {
+  // A new person gets a new one, so words typed by the last are gone.
+  const Decide = (props) => h(DecideAs, { ...props, key: posted.live ? posted.live.scope : "" });
+  function DecideAs({ entry, roomy }) {
     useShared();
     const [comment, setComment] = useState("");
     const [asking, setAsking] = useState(null);
@@ -1384,19 +1404,20 @@ export function apply(ctx) {
     const why = wait ? ` ${wait.error}` : "";
     if (unsent) {
       const now = (run) => () => {
-        pending.set(entry.key, { scope: posted.live.scope, verdict: unsent.verdict, comment: unsent.comment || "", shown: entry.shown, batch: { size: 1 } });
+        pending.set(entry.key, { scope: posted.live.scope, verdict: unsent.verdict, comment: unsent.comment || "", shown: item.editedAt > unsent.at ? "" : entry.shown, batch: { size: 1 } });
         attempt(entry.key, run);
       };
       const drop = small("Undo", takeBack(unsent, now(() => dropUnsent(item, session))));
       if (unsent.state === "sending") return note("Sending...");
-      if (entry.status !== "open") return alert(`Your own answer (${choiceOf(unsent)}) ${unsent.state === "failed" ? "wasn't sent" : "couldn't be confirmed"}.`, unsent.state === "failed" ? drop : null);
+      if (entry.status !== "open") return alert(`Your own answer (${choiceOf(unsent)}) ${unsent.state === "failed" ? "wasn't sent" : "couldn't be confirmed"}.${why}`, small("Dismiss", now(() => dropUnsent(item, session)), "ghost"));
       const stale = item.editedAt > unsent.at;
       if (unsent.state === "unknown") {
+        const late = canArrive(unsent);
         const missing = posted.live.missing.has(unsent.id);
         return alert(
-          `Couldn't confirm that your answer arrived: ${choiceOf(unsent)}.${missing ? " It isn't in the thread yet." : ""}${why}`,
-          stale && missing ? null : small("Check and send again", now(() => sendSame(item, session))),
-          missing ? drop : null,
+          `Couldn't confirm that your answer arrived: ${choiceOf(unsent)}.${missing ? " It isn't in the thread yet." : ""}${why || (late ? ` It could still arrive and count, so a different answer has to wait until ${goneAt(unsent)}.` : "")}`,
+          small(stale ? "Check the thread" : "Check and send again", now(() => sendSame(item, session))),
+          late ? null : drop,
           thread,
         );
       }
@@ -1484,7 +1505,8 @@ export function apply(ctx) {
     useEffect(() => noteMessage(message), [message.id, posted.live]);
     const entry = entriesNow().find((one) => one.key === message.id);
     if (!posted.live) {
-      const note = posted.held && readNotes(posted.held.scope)[message.id];
+      // Only to the person who made it: another one may be connecting.
+      const note = posted.held && ctx.relay.snapshot().scope === posted.held.scope && readNotes(posted.held.scope)[message.id];
       return h("p", { role: "status", style: styles.muted }, note && !note.sent ? `Not connected. Your answer (${choiceOf(note)}) hasn't been sent.` : "Not connected. You can answer this review once Buzz is back online.");
     }
     if (!entry) return null;
@@ -1571,7 +1593,7 @@ export function apply(ctx) {
           : list.status !== "ready" || settling
             ? h("p", { role: "status", style: styles.muted }, "Loading channels...")
             : h(MissingChannel, community);
-    return h(Board, { ...props, ...community, filedNote });
+    return h(Board, { ...props, ...community, filedNote, key: state.scope });
   }
 
   function MissingChannel({ session, channels, open }) {

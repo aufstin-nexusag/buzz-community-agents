@@ -203,6 +203,10 @@ test("a post's pictures are listed with their words, and stay out of its text", 
   const inline = at(ask.replace(last, `![The Tools page](${own})\n${last}`));
   assert.deepEqual(inline.pictures, [{ url: own, alt: "The Tools page" }]);
   assert.ok(!JSON.stringify(inline.rows).includes("media"));
+  for (const words of ["Chart [v2] of sales", "Chart [v2](final) of sales", "Chart of\nsales"]) {
+    const read = at(ask.replace(last, `![${words}](${own})\n${last}`));
+    assert.deepEqual([read.pictures, read.rows], [[{ url: own, alt: words.replace("\n", " ") }], inline.rows]);
+  }
   assert.deepEqual(at(ask, [["imeta", `url ${own}`, "m image/png", "alt The Tools page"]]).pictures, [{ url: own, alt: "The Tools page" }]);
   assert.deepEqual(at(`${ask}\n${own}`).pictures, [{ url: own, alt: "" }]);
   assert.deepEqual(at(ask, [["imeta", `url ${own.replace("png", "mp4")}`, "m video/mp4"]]).pictures, []);

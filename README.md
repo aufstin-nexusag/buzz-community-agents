@@ -101,7 +101,8 @@ What you can do:
   **Reopen** a filed one.
 - **Nothing lost quietly.** A review counts as waiting until your answer has arrived. One that didn't go out says "Not
   sent", with your choice, **Send again** and **Undo**, also after Buzz was closed during the 8 seconds. One that Buzz
-  couldn't confirm says so; it is looked for in the thread first and never posted twice. Nothing is sent again without
+  couldn't confirm says so; it is looked for in the thread first and never posted twice. It could still arrive, so a
+  different answer has to wait 20 minutes, when the community no longer accepts the first. Nothing is sent again without
   a press. The choice is kept on this computer only until the answer arrives.
 - **Several at once.** Tick reviews on the page and approve or reject them together, with one undo. Nothing starts
   ticked, and each review still gets its own answer.
