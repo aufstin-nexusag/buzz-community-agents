@@ -164,10 +164,10 @@ export function claudeAccessArgs(access, mcpConfig) {
 const OWNER_ACCESS = [
   { id: "claudeConnectors", title: "Your connectors", description: "Load your claude.ai connectors and MCP servers. What it may use from them is set below.",
     values: [false, true], label: (value) => (value ? "On" : "Off") },
-  { id: "claudePermissions", title: "Permissions", description: "My Claude settings: your settings.json rules and default mode; the plugin\u2019s web, file and command tools need your own rules. Full access: no permission checks.",
+  { id: "claudePermissions", title: "Permissions", description: "My Claude settings: your settings.json rules and default mode; the plugin\u2019s web, file and command tools need your own rules. If that mode is bypass permissions, it is the same as Full access. Full access: no permission checks.",
     values: ["buzz", "own", "full"], label: (value) => ({ buzz: "Plugin default", own: "My Claude settings", full: "Full access" })[value] },
 ];
-const OWNER_ACCESS_NOTE = "Only for your own messages, in a private DM or Solo chat where you and this agent are the only members. Everywhere else it keeps the plugin\u2019s limits. In those turns it can read Buzz but post only in that chat, and can\u2019t save to its memory or hand off. This prevents accidents; it is not a wall, or a security boundary. In any other chat it can still run commands on this computer, so it could open this chat, its files or Claude\u2019s saved sessions there, or start Claude with your connectors. Whatever you pick, hidden instructions in an email or web page it reads can make it act.";
+const OWNER_ACCESS_NOTE = "Only for your own messages, in a private DM or Solo chat where you and this agent are the only members. Everywhere else it keeps the plugin\u2019s limits. Once your connectors are on or Permissions is changed, it can read Buzz there but post only in that chat, and can\u2019t save to its memory or hand off. This prevents accidents; it is not a wall, or a security boundary. In any other chat it can still run commands on this computer, so it could open this chat, its files or Claude\u2019s saved sessions there, or start Claude with your connectors. Whatever you pick, hidden instructions in an email or web page it reads can make it act.";
 const HELD = "I held my answer back: someone else may have joined this chat. Ask me again where only you and I are members.";
 
 // ---------- Claude's protocol and models ----------
@@ -340,7 +340,6 @@ function buzzUi(React, controls) {
         ...options.map((option) => h("option", { key: option.id, value: option.id }, option.label))));
   };
 
-  /** One line of text, for a row, with a note under it. */
   const TextField = ({ label, optional = false, value, onChange, rows, maxLength, disabled }) => {
     const id = React.useId();
     return h("div", { "data-buzz-ui": "", className: "buzz-field" },
@@ -376,9 +375,9 @@ const CLAUDE_ENV = { ANTHROPIC_API_KEY: null, ANTHROPIC_AUTH_TOKEN: null, ANTHRO
 // A turn can run `claude` itself with the person's sign-in, and that one would load their connectors.
 // So a turn without connectors passes this on to whatever it starts. It prevents an accident; a
 // command can undo it.
-// Wait for the connectors to load, or Claude can say one is missing.
-const CONNECTORS_ENV = { ...CLAUDE_ENV, MCP_CONNECTION_NONBLOCKING: "0" };
 const NO_CONNECTORS_ENV = { ...CLAUDE_ENV, ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+// Wait up to 20 seconds for the connectors to load, or Claude can say one is missing.
+const CONNECTORS_ENV = { ...CLAUDE_ENV, MCP_CONNECTION_NONBLOCKING: "0", MCP_CONNECT_TIMEOUT_MS: "20000" };
 
 export function apply(ctx) {
   const { agents, host, react: R } = ctx;

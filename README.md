@@ -328,7 +328,7 @@ your own Claude settings. Both are off until you turn them on.
 Set it up:
 
 1. **Install.** With Buzz open, paste the install link below into your browser's address bar, let it open Buzz, and
-   press **Install**. Then turn on **My Claude agent** in Settings, Plugins, Manage plugins.
+   press **Review plugin**, then **Install plugin**. Then turn on **My Claude agent** in Settings, Plugins, Manage plugins.
 2. **Sign in to Claude.** In Settings, Plugins, open **My Claude agent** and press **Sign in with Claude**. Finish in
    your browser and come back. If Claude isn't on this computer yet, press **Install** there first. On Windows, quit
    Buzz and open it again after that, then sign in.
@@ -361,10 +361,11 @@ Permissions has three choices:
 | Choice | In your private chats |
 |---|---|
 | Plugin default (start here) | The plugin's own tools: files, commands and the web. Plus those tools of the connectors you named |
-| My Claude settings | Only what your own Claude settings allow, plus those tools of the connectors you named. No web, file editing or most commands unless your settings allow them |
+| My Claude settings | Only what your own Claude settings allow, plus those tools of the connectors you named. No web, file editing or most commands unless your settings allow them. If your Claude default mode is bypass permissions, this is the same as Full access |
 | Full access | No permission checks. A tool your organization set to ask first is still refused |
 
-In all three, Buzz's own tools only read in a private chat, and the agent posts only in that chat. Of Claude's built-in
+This applies once you turn on connectors or change Permissions; until then a private chat works like any other. From
+then on, Buzz's own tools only read in a private chat, and the agent posts only in that chat. Of Claude's built-in
 tools it gets files, commands, the web and tool search: none that message other Claude sessions, set timers or start
 cloud tasks.
 
@@ -379,7 +380,7 @@ What to know:
   people write.
 - **Everywhere, it can use this computer.** The plugin's own tools read and change files, run commands, use the web and
   use Buzz.
-- **Private turns stay apart.** They have their own Claude session and their own working folder, and they can't save to
+- **Private turns stay apart**, once connectors are on or Permissions is changed. They have their own Claude session and their own working folder, and they can't save to
   the agent's Buzz memory, hand work to another chat, or set timers and watches.
 - **It prevents accidents; it is not a wall, or a security boundary.** Because the agent can run commands on this
   computer and read Buzz in every chat, a turn in another chat could still open your private chat, its files or
