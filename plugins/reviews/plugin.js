@@ -2044,7 +2044,7 @@ export function apply(ctx) {
     const title = pair ? item.question : item.title;
     // A posted pair goes one above the other where two don't fit beside each other.
     const box = pair ? { ...styles.pictures, flexWrap: "wrap", height: "auto" } : styles.pictures;
-    const figure = pair ? { ...styles.figure, flex: "1 1 14rem", height: compact ? "min(20rem, 45vh)" : styles.pictures.height, minHeight: styles.pictures.minHeight } : styles.figure;
+    const figure = pair ? { ...styles.figure, flex: "1 1 14rem", height: compact || view === "both" ? "min(20rem, 45vh)" : styles.pictures.height, minHeight: styles.pictures.minHeight } : styles.figure;
     const half = (label, one) => h(PostedPicture, { key: one.url, ...one, alt: one.alt.includes(":") ? one.alt : `${label}: ${title}`, item, view: { zoom, onZoom: setZoom } });
     const picture = (label, src) =>
       h(
