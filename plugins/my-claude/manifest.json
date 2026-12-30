@@ -1,0 +1,38 @@
+{
+  "id": "nexus.my-claude",
+  "name": "My Claude agent",
+  "apiVersion": 1,
+  "updates": {
+    "defaultEnabled": false
+  },
+  "description": "Your own Claude agent, on this computer, with your own Claude sign-in. In a private chat with it, and only there, you can let it use your own claude.ai connectors and Claude settings. Both are off until you turn them on.",
+  "host": {
+    "processes": [
+      {
+        "id": "claude",
+        "program": "claude"
+      },
+      {
+        "id": "install",
+        "program": "bash",
+        "args": [
+          "-c",
+          "curl -fsSL https://claude.ai/install.sh | bash"
+        ]
+      },
+      {
+        "id": "install-windows",
+        "program": "powershell",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          "$ErrorActionPreference = 'Stop'; irm https://claude.ai/install.ps1 | iex; $b = Join-Path $env:USERPROFILE '.local\\bin'; $p = [string][Environment]::GetEnvironmentVariable('Path','User'); if (($p -split ';') -notcontains $b) { [Environment]::SetEnvironmentVariable('Path', (($p.TrimEnd(';') + ';' + $b).TrimStart(';')), 'User') }"
+        ]
+      }
+    ],
+    "mcp": true,
+    "files": true
+  }
+}

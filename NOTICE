@@ -13,3 +13,12 @@ queue and decisions are kept in Buzz (messages in a room and their threads, and 
 channel canvas) instead of Black 4's servers, so it needs no Black 4 account; its
 screens are rewritten for that; its zoom is Black 4's kit Zoom. The changes are
 marked at the top of plugins/reviews/plugin.js.
+
+The My Claude agent plugin (plugins/my-claude) is ported from Black 4 Local
+Subscriptions (https://github.com/joeyblack4/black4-buzz, subscriptions/src and
+the parts of kit/buzz-ui.js its screens use), by Black 4, licensed under the
+Apache License, Version 2.0. Changed: it runs Claude only, under its own plugin
+id and working folders, without usage counters or quotas; the owner may let the
+agent use their own connectors and Claude settings in a private chat with it; and
+an agent moved to it keeps its instructions. The changes are marked at the top of
+plugins/my-claude/plugin.js.

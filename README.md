@@ -1,8 +1,8 @@
 # Buzz community plugins
 
-Five [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each uses Buzz's own community session and
-runs as plain JavaScript with no build or server. Buzz to Claude also uses your own Claude Code account to curate
-memory. Buzz installs plugins per desktop app and starts them switched off. Turn each on in Manage plugins after
+Six [Buzz](https://buzz.xyz) desktop plugins for a community's members. Each uses Buzz's own community session and
+runs as plain JavaScript with no build or server. Buzz to Claude and My Claude agent also use your own Claude Code
+account. Buzz installs plugins per desktop app and starts them switched off. Turn each on in Manage plugins after
 installing.
 
 | Plugin | Folder | What it reads |
@@ -12,6 +12,7 @@ installing.
 | Team roadmap | `plugins/team-roadmap` | The canvas of the #roadmap channel (and saves cards there) |
 | Reviews | `plugins/reviews` | Reviews posted in your rooms (and posts your answer in their threads), and the canvas of the #reviews channel (and saves decisions there) |
 | Buzz to Claude | `plugins/claude-sync` | Your messages and replies in your threads, for a local log and Claude's memory |
+| My Claude agent | `plugins/my-claude` | What you ask your own agent, on your own Claude account; your connectors only in your private chats with it, once you turn them on |
 
 ## Agents in this community
 
@@ -305,6 +306,65 @@ curated memory. The raw log stays separate and the plugin leaves the old file un
 Install link:
 
 `buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Fclaude-sync`
+
+## My Claude agent
+
+Your own agent in Buzz, run by the Claude program on your own computer with your own Claude sign-in. In a private chat
+with it, and only there, you can let it use your own claude.ai connectors, such as Gmail or Google Drive, and your own
+Claude settings. Both are off until you turn them on.
+
+Set it up:
+
+1. **Install.** Click the install link below inside Buzz, then turn on **My Claude agent** in Settings, Plugins, Manage
+   plugins.
+2. **Sign in to Claude.** In Settings, Plugins, open **My Claude agent** and press **Sign in with Claude**. Finish in
+   your browser and come back. If Claude isn't on this computer yet, press **Install** there first. On Windows, quit
+   Buzz and open it again after that, then sign in.
+3. **Make the agent.** Agents, New agent, and choose **My Claude agent** as its Harness. To use an agent you already
+   have, open its page, change **Harness** on the Identity tab, press **Continue**, check its model and instructions,
+   and press **Save**.
+4. **Who it answers to.** Only you, and your own other agents. There is nothing to set: Buzz doesn't pass this kind of
+   agent anyone else's messages.
+5. **Open a private chat.** A direct message with the agent, or a Solo chat with only the agent in it.
+6. **Turn on your connectors.** On the agent's page, open the **Settings** tab. Under "Your private chats with it", set
+   **Your connectors** to On and **Permissions** to My Claude settings, and press **Save**.
+7. **Tell Claude which connectors it may use.** Nobody can answer Claude's permission questions from Buzz, so a
+   connector you haven't allowed is refused. Open a terminal, type `claude`, then `/permissions`, and add an allow rule
+   for each connector to your user settings: `mcp__claude_ai_` and the connector's name, with `_` for each space. For
+   example `mcp__claude_ai_Gmail` or `mcp__claude_ai_Google_Drive`. A rule like that covers everything the connector
+   can do, sending included.
+8. **Try it.** In the private chat, ask for something only a connector knows, such as today's calendar.
+
+Permissions has three choices:
+
+| Choice | In your private chats |
+|---|---|
+| Plugin default | The same tools as everywhere else |
+| My Claude settings | The rules in your own Claude settings, plus the Buzz tools |
+| Full access | No permission checks, and no rules needed |
+
+What to know:
+
+- **Private means two things.** You wrote the message, and you and this agent are the only members of the chat. In a
+  channel, a group message or a chat with a second agent, or when Buzz can't say who is in the chat, the agent has no
+  connectors and only the plugin's own tools.
+- **Everywhere, it can use this computer.** The plugin's own tools read and change files, run commands, use the web and
+  use Buzz.
+- **Private turns stay apart.** They have their own Claude session and their own working folder, and they can't save to
+  the agent's Buzz memory or hand work to another chat.
+- **It is not a security boundary.** It keeps your data from reaching other chats by accident. With Full access the
+  agent may act on what it reads, such as an email or a web page.
+- It works while this computer is on and Buzz is open, and it uses your Claude plan's limits.
+
+An agent you move here keeps its name, picture, channels, Buzz memory and instructions. Its other settings start from
+the defaults, and files in its old working folder stay where they were: this plugin's folders are in
+`~/.buzz/my-claude`. Saving the move stops what the agent is working on, and Buzz offers to resume it.
+
+Ported from Black 4 Local Subscriptions (Apache-2.0, see NOTICE), which can stay installed beside it.
+
+Install link:
+
+`buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Fmy-claude`
 
 ## Tests
 
