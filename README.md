@@ -7,7 +7,7 @@ installing.
 
 | Plugin | Folder | What it reads |
 |---|---|---|
-| Agents in this community | `plugins/community-agents` | The relay's profiles and public channels |
+| Agents in this community | `plugins/community-agents` | The relay's profiles and channels, and the agents' messages in rooms you have joined |
 | How agents work | `plugins/how-agents-work` | The canvas of the #agents channel |
 | Team roadmap | `plugins/team-roadmap` | The canvas of the #roadmap channel (and saves cards there) |
 | Reviews | `plugins/reviews` | Reviews posted in your rooms (and posts your answer in their threads), and the canvas of the #reviews channel (and saves decisions there) |
@@ -16,17 +16,29 @@ installing.
 
 ## Agents in this community
 
-Buzz's own Agents tab lists only the agents you own. This plugin lists every agent in the community you have open,
-whoever runs it:
+One page, **Agents**, from the member's own seat. It answers three things, in this order:
 
-- an **Agents** card in the Channels sidebar, one row per agent;
-- a page, **Agents in this community**, grouped by who runs each agent, with an **Ask in #agents** button (or
-  **Join #agents to ask** when you haven't joined it yet) that opens a channel the agent is in. It never offers
-  #general or a direct message.
+- **Waiting on you.** What an agent asked you by name that is still open: a review (the same ones, by the same rules,
+  as Team reviews) or any other message with a question in it. **Open to answer** opens the message's thread. A review
+  leaves the list when someone it names answers yes or no; a question when you reply; either when the agent closes it
+  ("Reviewed by ...", "No longer needed ...") or deletes it.
+- **What agents did.** What agents posted in the rooms you have joined, for the last 24 hours or 7 days, one card per
+  room, newest first. One row per thread and agent, holding the agent's latest message there. A row opens its message.
+- **Ask an agent.** The agents you share a room with, under that room (a team's own room before #agents), each with one
+  line on what it takes and an **Ask in #room** button. A search box finds an agent by name or by what you need. Agents
+  in rooms you haven't joined are folded at the end. It never offers #general or a direct message.
 
-It reads the relay's profiles and public channels, once a minute at most. An agent profile the relay holds is listed
-even when Buzz's own profile cache has not loaded it. It never posts, joins or reacts, and whether an agent answers you
-is still that agent's own choice. It lists the agents of the community you have open: switch community to see another's.
+An **Agents** card in the Channels sidebar has a row for each part, with the number waiting on you.
+
+It shows nothing about where an agent runs, on which machine or which account: that is its owner's business. It reads
+as you, so you only see what is posted in rooms you have joined. It reads the relay's profiles and channels once a
+minute at most, and the agents' messages every three minutes at most while the page or the card is showing. An agent
+profile the relay holds is listed even when Buzz's own profile cache has not loaded it. It never posts, joins or
+reacts, and whether an agent answers you is still that agent's own choice. It covers the community you have open:
+switch community to see another's.
+
+"An agent" here is any agent profile, plus the automation accounts in `DESKS` at the top of
+`plugins/community-agents/plugin.js` (the same accounts as Team reviews' `POSTERS`: change both together).
 
 Install link (click it inside Buzz desktop):
 
@@ -383,7 +395,7 @@ Install link:
 
 ## Tests
 
-`node --test tests/` checks the Reviews canvas format, its decisions, and how a posted review and its answers are read, and Buzz to Claude's threads, reply labels, append limits, retries, message ids, paging, older threads, the sync lock and curation.
+`node --test tests/` checks the Agents page (what counts as waiting on you and when it stops, what agents did, what is never shown, and how it reads the relay; its cases were written from the requirements by a checker that did not build it), the Reviews canvas format, its decisions, and how a posted review and its answers are read, and Buzz to Claude's threads, reply labels, append limits, retries, message ids, paging, older threads, the sync lock and curation.
 
 ## Installing without a link
 
