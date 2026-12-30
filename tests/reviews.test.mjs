@@ -213,6 +213,15 @@ test("a post's pictures are listed with their words, and stay out of its text", 
   assert.deepEqual(at(`${ask}\n![x](http://x.example/a.png) ![y](javascript:alert(1))`).pictures, []);
 });
 
+test("a picture named Now and one named After make a pair; anything else is no pair", () => {
+  const { pairOf } = reviewsFormat;
+  const [now, after, other] = ["now", "After: the new header", "Nowhere"].map((alt, index) => ({ url: `https://x.example/${index}.png`, alt }));
+  assert.deepEqual(pairOf([other, after, now]), { now, after, rest: [other] });
+  const second = { url: "https://x.example/3.png", alt: "Now" };
+  assert.deepEqual(pairOf([now, after, second]), { now, after, rest: [second] });
+  for (const pictures of [[], [now], [after, other], [now, other], [{ ...now, alt: "" }, after]]) assert.equal(pairOf(pictures), null);
+});
+
 test("apply registers one page, one side panel and one message card", () => {
   const got = [];
   const register = (kind) => (one) => got.push([kind, one.id, one.title]);

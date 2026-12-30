@@ -231,6 +231,12 @@ function picturesOf(text, tags) {
   for (const [url] of String(text).matchAll(/https:\/\/[^\s<>()"]+/g)) if (IMAGE_FILE.test(url)) add(url);
   return [...found].slice(0, 6).map(([url, alt]) => ({ url, alt }));
 }
+/** The pictures named Now and After ("Now", or "Now: the old header") and the others, or null without one of each. */
+function pairOf(pictures) {
+  const now = pictures.find(({ alt }) => /^now\s*(:|$)/i.test(alt));
+  const after = pictures.find(({ alt }) => /^after\s*(:|$)/i.test(alt));
+  return now && after ? { now, after, rest: pictures.filter((one) => one !== now && one !== after) } : null;
+}
 
 /** A review post's parts, or null when the text isn't one:
  *   Review for <names>: <question>? Our read: <answer, why>.
@@ -355,7 +361,7 @@ function readPosted(event, about, relayAuthor) {
 const filedText = (title, verdict, comment) =>
   `${{ approved: "Approved", changes: "Changes asked", rejected: "Rejected" }[verdict]}: ${escapeMarkdown(title)}.${comment ? ` ${comment}` : ""}`;
 
-export const reviewsFormat = { BEGIN, END, ENTRY, POSTERS, cleanItem, parseReviews, renderSection, decide, parsePost, picturesOf, answerText, readAnswer, isPost, readPosted, filedText };
+export const reviewsFormat = { BEGIN, END, ENTRY, POSTERS, cleanItem, parseReviews, renderSection, decide, parsePost, picturesOf, pairOf, answerText, readAnswer, isPost, readPosted, filedText };
 
 export function apply(ctx) {
   const React = ctx.react;
@@ -571,7 +577,7 @@ export function apply(ctx) {
     return zoomScaled(zoom, (from - 1) * (to - 1) < 0 ? 1 : to);
   };
 
-  function Zoom({ src, alt, zoom, onZoom }) {
+  function Zoom({ src, alt, zoom, onZoom, ...image }) {
     const box = useRef(null);
     const img = useRef(null);
     const drag = useRef(null);
@@ -681,6 +687,7 @@ export function apply(ctx) {
         "div",
         { style: { position: "absolute", inset: 0, display: "flex" } },
         h("img", {
+          ...image,
           ref: img,
           src,
           alt,
@@ -1876,7 +1883,7 @@ export function apply(ctx) {
     );
 
     // Beside the chat, the review that was opened comes before the list.
-    const detail = current ? h(Detail, { key: current.key, entry: current, open, reopenError, reopen: () => void reopen(current) }) : null;
+    const detail = current ? h(Detail, { key: current.key, entry: current, compact, open, reopenError, reopen: () => void reopen(current) }) : null;
     const loading = (home && !filed.parsed && !filed.error) || !live;
     const empty = loading ? "Loading reviews..." : tab === "open" ? (everyone ? "Nothing is waiting for a review." : "Nothing is waiting for you.") : tab === "follow" ? "No answered review is waiting for its agent." : "No finished reviews yet.";
     return h(
@@ -1911,20 +1918,24 @@ export function apply(ctx) {
     return src && src !== url ? src : null;
   }
   /** A posted review's pictures. Whatever happens to one, the question and the buttons are elsewhere and stay. */
-  const PostedPictures = ({ item }) =>
-    h(
-      "div",
-      { style: { ...styles.stack, flex: "1 1 12rem" } },
-      ...item.pictures.map(({ url, alt }) => {
-        const src = mediaSrc(url, item.channelId);
-        const said = alt || `Picture sent with the review: ${item.question}`;
-        if (src) return h(PostedPicture, { key: url, src, alt: said, item });
-        return new URL(url).origin === posted.live.origin
-          ? h("p", { key: url, style: styles.muted }, "This picture can't be shown here. ", h("button", { type: "button", style: styles.linkButton, onClick: () => openThread(item) }, "Open the message"))
-          : h("p", { key: url, style: { ...styles.muted, overflowWrap: "anywhere" } }, "Picture on another site, not loaded: ", h("a", { href: url, target: "_blank", rel: "noreferrer noopener", style: { color: "var(--text-link)" } }, url));
-      }),
+  function PostedPictures({ item, compact }) {
+    const pictures = item.pictures.map(({ url, alt }) => ({
+      url,
+      alt: alt || `Picture sent with the review: ${item.question}`,
+      src: mediaSrc(url, item.channelId),
+      ours: new URL(url).origin === posted.live.origin,
+    }));
+    const pair = pairOf(pictures);
+    return h(
+      "section",
+      { style: styles.stack, "aria-label": `The work: ${item.question}` },
+      h("h3", { style: { margin: 0, fontSize: "1rem" } }, "The work"),
+      pair ? h(Pictures, { item, pair, compact }) : null,
+      ...(pair ? pair.rest : pictures).map((picture) => h(PostedPicture, { key: picture.url, ...picture, item })),
     );
-  function PostedPicture({ src, alt, item }) {
+  }
+  /** One posted picture, or why it isn't there. `view` is the shared { zoom, onZoom } when it is half of a pair. */
+  function PostedPicture({ url, src, ours, alt, item, view }) {
     const [broken, setBroken] = useState(false);
     const [large, setLarge] = useState(false);
     const [zoom, setZoom] = useState(null);
@@ -1933,14 +1944,20 @@ export function apply(ctx) {
       const dialog = box.current;
       if (large && dialog && !dialog.open) dialog.showModal ? dialog.showModal() : dialog.setAttribute("open", "");
     }, [large]);
+    const inFrame = view ? { margin: "auto", padding: "var(--space-3, 12px)" } : null;
+    if (!src)
+      return ours
+        ? h("p", { style: { ...styles.muted, ...inFrame } }, "This picture can't be shown here. ", h("button", { type: "button", style: styles.linkButton, onClick: () => openThread(item) }, "Open the message"))
+        : h("p", { style: { ...styles.muted, overflowWrap: "anywhere", ...inFrame } }, "Picture on another site, not loaded: ", h("a", { href: url, target: "_blank", rel: "noreferrer noopener", style: { color: "var(--text-link)" } }, url));
     if (broken)
       return h(
         "div",
-        { role: "status", style: styles.row },
+        { role: "status", style: { ...styles.row, ...inFrame } },
         h("span", { style: styles.muted }, `The picture didn't load (${alt}).`),
         h(Button, { size: "sm", onClick: () => setBroken(false) }, "Try again"),
         h(Button, { size: "sm", variant: "ghost", onClick: () => openThread(item) }, "Open the message"),
       );
+    if (view) return h(Zoom, { src, alt, ...view, referrerPolicy: "no-referrer", onError: () => setBroken(true) });
     const close = () => {
       setLarge(false);
       setZoom(null);
@@ -1951,7 +1968,7 @@ export function apply(ctx) {
       h(
         "button",
         { type: "button", "aria-label": `Enlarge: ${alt}`, title: "Click to enlarge", style: styles.thumb, onClick: () => setLarge(true) },
-        h("img", { src, alt, referrerPolicy: "no-referrer", onError: () => setBroken(true), style: { display: "block", maxWidth: "100%", maxHeight: "22rem", margin: "auto", objectFit: "contain" } }),
+        h("img", { src, alt, referrerPolicy: "no-referrer", onError: () => setBroken(true), style: { display: "block", maxWidth: "100%", maxHeight: styles.pictures.height, margin: "auto", objectFit: "contain" } }),
       ),
       large
         ? h(
@@ -1964,7 +1981,7 @@ export function apply(ctx) {
     );
   }
 
-  function Detail({ entry, open, reopen, reopenError }) {
+  function Detail({ entry, compact, open, reopen, reopenError }) {
     const { item } = entry;
     const isFiled = entry.source === "filed";
     const about = isFiled
@@ -1976,11 +1993,7 @@ export function apply(ctx) {
       { style: styles.stack },
       h("h2", { style: { margin: 0, overflowWrap: "anywhere" } }, entry.title),
       h("p", { style: styles.muted }, about.filter(Boolean).join(" · ")),
-      h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: "var(--space-4, 16px)" } }, h("div", { style: { ...styles.stack, flex: "2 1 14rem" } }, ...body()), !isFiled && item.pictures.length ? h(PostedPictures, { item }) : null),
-    );
-
-    function body() {
-      return [
+      !isFiled && item.pictures.length ? h(PostedPictures, { item, compact }) : null,
       isFiled && item.note ? h("p", { style: { margin: 0, whiteSpace: "pre-wrap" } }, item.note) : null,
       isFiled
         ? null
@@ -2021,23 +2034,30 @@ export function apply(ctx) {
         ? h("p", { style: styles.faint }, "To take your answer back, delete your reply in the thread. If the agent has acted already, tell it there.")
         : null,
       reopenError ? h("p", { role: "alert", style: styles.danger }, reopenError) : null,
-      ];
-    }
+    );
   }
 
-  function Pictures({ item }) {
+  /** Now and After under one zoom: a filed review's two addresses, or a posted review's `pair` (pairOf). */
+  function Pictures({ item, pair, compact }) {
     const [view, setView] = useState("both");
     const [zoom, setZoom] = useState(null);
+    const title = pair ? item.question : item.title;
+    // A posted pair goes one above the other where two don't fit beside each other.
+    const box = pair ? { ...styles.pictures, flexWrap: "wrap", height: "auto" } : styles.pictures;
+    const figure = pair ? { ...styles.figure, flex: "1 1 14rem", height: compact ? "min(20rem, 45vh)" : styles.pictures.height, minHeight: styles.pictures.minHeight } : styles.figure;
+    const half = (label, one) => h(PostedPicture, { key: one.url, ...one, alt: one.alt.includes(":") ? one.alt : `${label}: ${title}`, item, view: { zoom, onZoom: setZoom } });
     const picture = (label, src) =>
       h(
         "figure",
-        { key: label, style: styles.figure, "aria-label": `${label}: ${item.title}` },
+        { key: label, style: figure, "aria-label": `${label}: ${title}` },
         h("figcaption", { style: styles.caption }, label),
         h(
           "div",
           { style: styles.frame },
-          src
-            ? h(Zoom, { src, alt: `${label}: ${item.title}`, zoom, onZoom: setZoom })
+          pair
+            ? half(label, src)
+            : src
+            ? h(Zoom, { src, alt: `${label}: ${title}`, zoom, onZoom: setZoom })
             : h("p", { style: { ...styles.muted, margin: "auto", padding: "var(--space-4, 16px)" } }, label === "Now" ? "Nothing before: this is new." : "No After picture was filed."),
         ),
       );
@@ -2058,7 +2078,7 @@ export function apply(ctx) {
         ),
         h(ZoomControls, { zoom, onZoom: setZoom }),
       ),
-      h("div", { style: styles.pictures }, view !== "after" ? picture("Now", item.now) : null, view !== "now" ? picture("After", item.after) : null),
+      h("div", { style: box }, view !== "after" ? picture("Now", (pair || item).now) : null, view !== "now" ? picture("After", (pair || item).after) : null),
     );
   }
 
