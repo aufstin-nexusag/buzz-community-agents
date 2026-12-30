@@ -88,7 +88,8 @@ Approve, reject or send back what an agent asks about. Reviews come from two pla
 
 - **Posted in a room.** A review is an ordinary message in a fixed shape (below). **Approve**, **Request changes** and
   **Reject** sit under the message itself, and the same review is on the Reviews page. Your answer is posted as your own
-  reply in that message's thread, so the agent that asked reads it there. Nothing is filed twice.
+  reply in that message's thread, so the agent that asked reads it there. Nothing is filed twice. A picture in the post
+  shows beside the question on the page and in the side panel; click it to enlarge it.
 - **Filed in #reviews.** A page or picture shows **Now** and **After**, side by side or one at a time, under one zoom:
   Ctrl+scroll or a trackpad pinch zooms at the pointer, the buttons step from 50% to 400%, and past 100% a drag or a
   scroll moves around. The decision is saved in the canvas of the community's **#reviews** channel. When the record names
@@ -98,6 +99,10 @@ What you can do:
 
 - **Undo.** Nothing is sent for 8 seconds after a press. Afterwards, delete your reply in the thread to take it back, or
   **Reopen** a filed one.
+- **Nothing lost quietly.** A review counts as waiting until your answer has arrived. One that didn't go out says "Not
+  sent", with your choice, **Send again** and **Undo**, also after Buzz was closed during the 8 seconds. One that Buzz
+  couldn't confirm says so; it is looked for in the thread first and never posted twice. Nothing is sent again without
+  a press. The choice is kept on this computer only until the answer arrives.
 - **Several at once.** Tick reviews on the page and approve or reject them together, with one undo. Nothing starts
   ticked, and each review still gets its own answer.
 - **Only what you saw.** Before an answer goes out, the review is read again. If it changed, or somebody answered first,
@@ -129,6 +134,10 @@ Review for <names>: <question>? Our read: <yes|no, one clause>.
 - If no answer by <day>: <what happens>
 Reply yes or no in this thread.
 ```
+
+Add a picture as an attachment, or in the text after the first line as `![what it shows](address)`. Only pictures in
+this community's own Buzz storage are loaded; one on another site shows as a link. The words in brackets, or the
+attachment's `alt`, are read out by screen readers, so say what the picture shows.
 
 Only messages from the accounts in `POSTERS`, at the top of `plugins/reviews/plugin.js`, count, whether the account posts
 them itself or one of its Buzz workflows does. Another community changes that list to its own posting account's public

@@ -9,7 +9,8 @@
 //
 // - posted: a message in a room, in the shape parsePost reads, from an account
 //   in POSTERS. It is answered from the message or on the page, and the answer
-//   is the person's own reply in that message's thread. Nothing else is stored.
+//   is the person's own reply in that message's thread. Until that reply has
+//   arrived, the choice is also kept on this computer (localStorage).
 // - filed: one line and one JSON comment in the #reviews canvas, added by an
 //   agent with `buzz canvas set`. The decision is saved there, and also posted
 //   in the agent's thread when the record names one.
@@ -209,13 +210,36 @@ function posterOf(event, relayAuthor) {
   return relayAuthor && event.pubkey === relayAuthor && owners.length === 1 && POSTERS.has(owners[0][1]) ? owners[0][1] : undefined;
 }
 
+const IMAGE_MARKUP = /!\[([^\]\n]*)\]\(\s*<?([^\s<>)]+)>?[^)\n]*\)/g;
+const IMAGE_FILE = /\/media\/[0-9a-f]{64}\.(?:png|jpe?g|gif|webp|avif)$/i;
+/** The pictures a post carries: its attachment tags, images in its text, and plain links to a picture in Buzz's own
+ * storage. Only addresses are read here. mediaSrc decides which of them may load. */
+function picturesOf(text, tags) {
+  const found = new Map();
+  const add = (address, alt) => {
+    const url = httpsUrl(address) && new URL(address).href;
+    const said = String(alt || "").trim().slice(0, 300);
+    if (url) found.set(url, (found.get(url) || "") || (/^(image|picture|photo|screenshot)?$/i.test(said) ? "" : said));
+  };
+  for (const tag of tags) {
+    if (tag[0] !== "imeta") continue;
+    const field = (name) => (tag.slice(1).find((one) => String(one).startsWith(`${name} `)) || "").slice(name.length + 1);
+    if (field("m") ? field("m").startsWith("image/") : IMAGE_FILE.test(field("url"))) add(field("url"), field("alt"));
+  }
+  for (const [, alt, url] of String(text).matchAll(IMAGE_MARKUP)) add(url, alt);
+  for (const [url] of String(text).matchAll(/https:\/\/[^\s<>()"]+/g)) if (IMAGE_FILE.test(url)) add(url);
+  return [...found].slice(0, 6).map(([url, alt]) => ({ url, alt }));
+}
+
 /** A review post's parts, or null when the text isn't one:
  *   Review for <names>: <question>? Our read: <answer, why>.
  *   - Found: ... / - If yes: ... / - If no: ... / - If no answer by <day>: ...
- *   Reply yes or no in this thread. */
+ *   Reply yes or no in this thread.
+ * A picture in the text is left out here (picturesOf). */
 function parsePost(text) {
   const lines = String(text ?? "")
     .replace(/\r/g, "")
+    .replace(IMAGE_MARKUP, "")
     .replace(/\*+/g, "")
     .split("\n")
     .map((line) => line.replace(/^[\s_#>]+/, "").trim())
@@ -225,7 +249,7 @@ function parsePost(text) {
   if (!asked) return null;
   const rows = asked[2] ? [["Our read", asked[2]]] : [];
   for (const line of lines.slice(1)) {
-    if (/^reply yes or no\b/i.test(line)) continue;
+    if (/^reply yes or no\b/i.test(line) || (/^https:\S+$/.test(line) && IMAGE_FILE.test(line))) continue;
     const row = /^(?:[-•]\s*)?(found|if yes|if no answer by [^:]{1,40}|if no answer|if no)\s*:\s*(\S.*)$/i.exec(line);
     if (row) rows.push([row[1][0].toUpperCase() + row[1].slice(1), row[2]]);
     else if (rows.length) rows[rows.length - 1][1] += `\n${line}`;
@@ -234,7 +258,7 @@ function parsePost(text) {
   return { practice: !!head[1], who: head[2].trim(), question: asked[1], rows };
 }
 
-/** A person's answer as the reply they post. A bare yes or no is what the agent that asked looks for. */
+/** A person's answer as the reply they post. The words after a yes or no are for the agent to read in the thread. */
 const answerText = (verdict, comment) =>
   verdict === "changes"
     ? `${CHANGES} ${comment}`
@@ -269,17 +293,21 @@ function readPosted(event, about, relayAuthor) {
   const oldest = (a, b) => a.created_at - b.created_at || b.id.localeCompare(a.id);
   const ours = (one) => !!posterOf(one, relayAuthor);
   const mayChange = (change, target) => change.pubkey === target.pubkey || (POSTERS.has(change.pubkey) && ours(target));
-  /** An event's text now (its author's last edit), or null once deleted. Buzz folds edits and deletions the same way. */
-  const textNow = (target) => {
+  /** An event's last edits by its author, newest first, or null once deleted. Buzz folds edits and deletions the same way. */
+  const editsOf = (target) => {
     const changes = about(target.id);
     const gone = (c) =>
       ((c.kind === 5 || c.kind === 9005) && mayChange(c, target)) || (c.kind === 5 && tagsOf(c, "k").some((tag) => tag[1] === "9"));
     if (changes.some(gone)) return null;
-    const edits = changes.filter((c) => c.kind === 40003 && mayChange(c, target)).sort(oldest);
-    return String(edits.length ? edits[edits.length - 1].content : target.content);
+    return changes.filter((c) => c.kind === 40003 && mayChange(c, target)).sort(oldest).reverse();
   };
+  const textNow = (target) => {
+    const edits = editsOf(target);
+    return edits && String((edits[0] || target).content);
+  };
+  const edits = editsOf(event);
+  if (!edits) return null;
   const text = textNow(event);
-  if (text === null) return null;
   let closed = closingOf(text);
   const parts = parsePost(text) || (closed && parsePost(event.content));
   if (!parts) return null;
@@ -296,10 +324,11 @@ function readPosted(event, about, relayAuthor) {
     if (closing) closed = closing;
     else if (people.includes(reply.pubkey)) {
       const read = readAnswer(said);
-      if (reply.delivery === "failed") unsent = read ? reply.id : unsent;
+      // `delivery` is on the viewer's own outgoing replies only. Until the relay has one, it is no answer.
+      if (["sending", "unknown", "failed"].includes(reply.delivery)) unsent = read ? { ...read, by: reply.pubkey, at: reply.created_at, id: reply.id, state: reply.delivery } : unsent;
       else if (!read) remark = remark || { by: reply.pubkey };
       // The first plain answer is the one that counts.
-      else if (!answer) answer = { ...read, by: reply.pubkey, at: reply.created_at, id: reply.id, sending: ["sending", "unknown"].includes(reply.delivery) };
+      else if (!answer) answer = { ...read, by: reply.pubkey, at: reply.created_at, id: reply.id };
     }
   }
   return {
@@ -309,12 +338,15 @@ function readPosted(event, about, relayAuthor) {
     at: event.created_at,
     by: posterOf(event, relayAuthor),
     text,
+    // An edit brings its own attachments; one without any keeps the post's.
+    pictures: picturesOf(text, (edits.find((edit) => tagsOf(edit, "imeta").length) || event).tags || []),
+    editedAt: edits.length ? edits[0].created_at : 0,
     people,
     status: closed && closed.withdrawn ? "withdrawn" : answer ? answer.verdict : closed ? "answered" : "open",
     answer,
     closed,
     remark,
-    unsent: answer ? null : unsent,
+    unsent: answer && unsent && answer.by === unsent.by ? null : unsent,
   };
 }
 
@@ -322,7 +354,7 @@ function readPosted(event, about, relayAuthor) {
 const filedText = (title, verdict, comment) =>
   `${{ approved: "Approved", changes: "Changes asked", rejected: "Rejected" }[verdict]}: ${escapeMarkdown(title)}.${comment ? ` ${comment}` : ""}`;
 
-export const reviewsFormat = { BEGIN, END, ENTRY, POSTERS, cleanItem, parseReviews, renderSection, decide, parsePost, answerText, readAnswer, isPost, readPosted, filedText };
+export const reviewsFormat = { BEGIN, END, ENTRY, POSTERS, cleanItem, parseReviews, renderSection, decide, parsePost, picturesOf, answerText, readAnswer, isPost, readPosted, filedText };
 
 export function apply(ctx) {
   const React = ctx.react;
@@ -475,7 +507,32 @@ export function apply(ctx) {
       padding: "2px var(--space-2, 8px)",
       maxWidth: "14rem",
     },
-    linkButton: { font: "inherit", background: "none", border: 0, padding: 0, color: "var(--text-link)", cursor: "pointer" },
+    thumb: {
+      display: "block",
+      width: "100%",
+      padding: 0,
+      cursor: "zoom-in",
+      background: "var(--surface-inset, var(--surface-panel))",
+      border: "1px solid var(--border-standard, var(--border-primary))",
+      borderRadius: "var(--radius-container, 12px)",
+      overflow: "hidden",
+    },
+    dialog: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "var(--space-2, 8px)",
+      boxSizing: "border-box",
+      width: "min(96vw, 80rem)",
+      height: "92vh",
+      maxWidth: "none",
+      maxHeight: "none",
+      padding: "var(--space-3, 12px)",
+      color: "var(--text-primary)",
+      background: "var(--surface-panel)",
+      border: "1px solid var(--border-prominent)",
+      borderRadius: "var(--radius-container, 12px)",
+    },
+    linkButton: { font: "inherit", background: "none", border: 0, padding: 0, color: "var(--text-link)", textDecoration: "underline", cursor: "pointer" },
   };
 
   const fallbackButton = (props) =>
@@ -655,7 +712,8 @@ export function apply(ctx) {
   const PANEL = "nexus-reviews:";
   const UNDO_MS = 8000; // Black 4's wait before a decision is sent
   const MINE_DAYS = 45, ROOM_DAYS = 14, PAGE = 500, MAX_PAGES = 8;
-  const FOLLOWED = 150; // ponytail: only the newest 150 reviews are followed for answers; page through them if a community ever has more
+  const FOLLOWED = 150; // Reviews whose answers are followed as they come in; answers to older ones are read once.
+  const MINE = 200, LATE_MS = 15000;
   const nowSeconds = () => Math.floor(Date.now() / 1000);
 
   let version = 0;
@@ -678,8 +736,10 @@ export function apply(ctx) {
   const roomName = (channel) => (channel.hidden || channel.channelType === "dm" ? "Direct message" : `#${String(channel.name || "").replace(/^#/, "")}`);
 
   // Posted reviews. Everything is read with the viewer's own session, and only what is in a room they are in is listed.
-  // Nothing here posts except sendAnswer, which only a decision's undo wait calls.
-  const posted = { live: null, items: [] };
+  // Nothing here posts except sendAnswer, which only a decision's undo wait calls, and sendSame, which only a button calls.
+  const posted = { live: null, items: [], held: null };
+  /** What was on screen: the text and which pictures. A decision covers that only. */
+  const shownOf = (item) => [item.text, ...item.pictures.map((picture) => picture.url).sort()].join("\n");
 
   function readPostedNow() {
     const live = posted.live;
@@ -693,13 +753,28 @@ export function apply(ctx) {
       .flatMap((event) => {
         const channel = roomOf(live.session, live.viewer, tagsOf(event, "h")[0][1]);
         const item = channel && readPosted(event, about, live.relayAuthor);
-        return item ? [{ ...item, channel, checked: live.checked.has(event.id), mine: item.people.includes(live.viewer) }] : [];
+        if (!item) return [];
+        let { unsent } = item;
+        const note = live.notes[event.id];
+        // Handed to Buzz, yet neither in the thread nor among Buzz's own unsent messages: not known to have arrived.
+        if (!unsent && note && note.sent && !(item.answer && item.answer.by === live.viewer)) unsent = { verdict: note.verdict, comment: note.comment, by: live.viewer, at: note.at / 1000, id: note.sent, state: "unknown" };
+        if (unsent && unsent.state === "sending" && live.late.has(unsent.id)) unsent = { ...unsent, state: "unknown" };
+        return [{ ...item, unsent, channel, checked: live.checked.has(event.id), unread: live.unread.has(event.id), mine: item.people.includes(live.viewer) }];
       })
       .sort((a, b) => b.at - a.at);
   }
   const tellPosted = () => {
     readPostedNow();
+    settle();
     changed();
+    const live = posted.live;
+    if (!live) return;
+    // An answer nobody confirmed is looked for in the thread once by itself. That only reads.
+    for (const item of posted.items)
+      if (item.unsent && item.unsent.state === "unknown" && !live.looked.has(item.unsent.id)) {
+        live.looked.add(item.unsent.id);
+        void lookFor(live, item).catch(() => {});
+      }
   };
 
   function takeEvents(live, events) {
@@ -710,7 +785,7 @@ export function apply(ctx) {
         const known = live.posts.get(event.id);
         if (!known || known.fromMessage) live.posts.set(event.id, event);
         found = found || !known;
-      } else if (live.posts.size && tagsOf(event, "e").length) live.events.set(event.id, event);
+      } else if (live.posts.size && tagsOf(event, "e").length) live.events.set(event.id, event.delivery && live.confirmed.has(event.id) ? { ...event, delivery: undefined } : event);
     }
     return found;
   }
@@ -728,13 +803,23 @@ export function apply(ctx) {
     }
     const read = () => posted.live === live && onEvents(view.snapshot().events);
     const off = view.subscribe(read);
-    return { off, read, dispose: () => view.dispose(), refresh: () => Promise.resolve(view.refresh()).catch(() => {}) };
+    return { off, read, events: () => view.snapshot().events, dispose: () => view.dispose(), refresh: () => Promise.resolve(view.refresh()).catch(() => {}) };
   }
 
-  /** Follows the replies, edits and deletions of the reviews known so far, and the edits and deletions of their answers. */
+  /** Follows the replies, edits and deletions of the newest reviews, and the edits and deletions of their answers. The
+   * others are read once, and again on Refresh. */
   function follow(live) {
-    const ids = [...live.posts.values()].sort((a, b) => b.created_at - a.created_at).slice(0, FOLLOWED).map((event) => event.id);
-    const answers = posted.items.flatMap((item) => (item.answer ? [item.answer.id] : []));
+    const all = [...live.posts.values()].sort((a, b) => b.created_at - a.created_at).map((event) => event.id);
+    // One the viewer is answering is always followed, however old, so its delivery shows.
+    const outbox = live.session.outbox;
+    const own = outbox && outbox.snapshot ? outbox.snapshot().map((one) => rootOf(one.event)).filter((id) => live.posts.has(id)) : [];
+    const ids = [...new Set([...all.slice(0, FOLLOWED), ...live.answering, ...own])];
+    const rest = all.filter((id) => !ids.includes(id) && !live.rested.has(id));
+    for (const id of rest) live.rested.add(id);
+    void (async () => {
+      while (rest.length && posted.live === live) await readAnswers(live, rest.splice(0, FOLLOWED));
+    })();
+    const answers = posted.items.flatMap((item) => (item.answer && ids.includes(item.id) ? [item.answer.id] : []));
     const key = [...ids, "", ...answers].sort().join(",");
     if (!ids.length || key === live.followed) return;
     live.followed = key;
@@ -752,6 +837,11 @@ export function apply(ctx) {
         takeEvents(live, events);
         tellPosted();
         follow(live);
+        // As many events as a page holds: some may be missing, so read them in smaller parts.
+        if (events.length >= PAGE && live.full !== key) {
+          live.full = key;
+          void readAnswers(live, ids);
+        }
       },
     );
     if (!live.replies) {
@@ -768,6 +858,31 @@ export function apply(ctx) {
       tellPosted();
     });
   }
+  /** Reads the answers to `ids` once, with their edits and deletions, in halves when a page is full. */
+  async function readAnswers(live, ids) {
+    let events = null;
+    try {
+      const signal = AbortSignal.timeout(15000);
+      events = await live.session.readRemote([{ kinds: [9], "#e": ids, limit: PAGE }, { kinds: [5, 9005, 40003], "#e": ids, limit: PAGE }], { signal });
+      if (events.length >= PAGE && ids.length > 1) {
+        const half = Math.ceil(ids.length / 2);
+        await readAnswers(live, ids.slice(0, half));
+        return void (await readAnswers(live, ids.slice(half)));
+      }
+      const replies = events.filter((event) => event.kind === 9).map((event) => event.id);
+      if (replies.length) events = [...events, ...(await live.session.readRemote([{ kinds: [5, 9005, 40003], "#e": replies, limit: PAGE }], { signal }))];
+    } catch {
+      // Still answerable: sendAnswer reads the thread itself before it posts. The review says its answers didn't load.
+    }
+    if (posted.live !== live) return;
+    for (const id of ids) {
+      live.checked.add(id);
+      if (events) live.unread.delete(id);
+      else live.unread.add(id);
+    }
+    takeEvents(live, events);
+    tellPosted();
+  }
   const learn = (live, events) => {
     if (posted.live !== live || !takeEvents(live, events)) return;
     tellPosted();
@@ -778,7 +893,8 @@ export function apply(ctx) {
 
   function closePosted() {
     const live = posted.live;
-    if (!live) return;
+    if (!live) return changed();
+    posted.held = { scope: live.scope, count: waitingCount() };
     posted.live = null;
     // The open screen reads the canvas of the community that opens next.
     Object.assign(filed, { key: "", canvas: null, home: null, parsed: null, error: "", turn: filed.turn + 1 });
@@ -799,25 +915,53 @@ export function apply(ctx) {
     if (!session || typeof session.observe !== "function" || !HEX.test(viewer || "")) return closePosted();
     if (posted.live && posted.live.session === session && posted.live.viewer === viewer) return;
     closePosted();
-    const live = { session, viewer, relayAuthor: session.relayAuthor || "", posts: new Map(), events: new Map(), checked: new Set(), followed: "", offs: [], rooms: { status: "idle" } };
+    const scope = state.scope || `${state.origin || ""}:${viewer}`;
+    const live = {
+      session, viewer, scope, origin: state.origin || (state.scope ? state.scope.slice(0, -(viewer.length + 1)) : ""), relayAuthor: session.relayAuthor || "",
+      posts: new Map(), events: new Map(), notes: readNotes(scope), followed: "", offs: [], rooms: { status: "idle" },
+      // Review ids: answers read; that read failed; being answered here; read once.
+      checked: new Set(), unread: new Set(), answering: new Set(), rested: new Set(),
+      // Ids of the viewer's own replies: seen in the thread; sending for too long; looked for; not found.
+      confirmed: new Set(), late: new Set(), looked: new Set(), missing: new Set(),
+    };
     posted.live = live;
     const authors = [...new Set([...POSTERS, ...(live.relayAuthor ? [live.relayAuthor] : [])])];
     live.authors = authors;
     if (session.channels && session.channels.subscribeList) live.offs.push(session.channels.subscribeList(tellPosted));
     if (session.profiles && session.profiles.subscribe) live.offs.push(session.profiles.subscribe(changed));
+    if (session.outbox && session.outbox.subscribe) live.offs.push(session.outbox.subscribe(() => posted.live === live && follow(live)));
     live.fresh = openView(
       live,
       [
-        { kinds: [9], authors, "#p": [viewer], since: nowSeconds() - MINE_DAYS * 86400, limit: 200 },
+        { kinds: [9], authors, "#p": [viewer], since: nowSeconds() - MINE_DAYS * 86400, limit: MINE },
         { kinds: [9], authors, since: nowSeconds() - 3600, limit: 100 },
       ],
       (events) => learn(live, events),
     );
     if (live.fresh) {
       live.fresh.read();
-      void live.fresh.refresh();
+      const { events } = live.fresh;
+      void live.fresh.refresh().then(() => {
+        // More messages mention the viewer than one read holds: read the older ones too.
+        if (posted.live === live && events().length >= MINE) return readBack(live, { authors, "#p": [viewer] }, nowSeconds() - MINE_DAYS * 86400);
+      }).catch(() => {});
     }
     tellPosted();
+  }
+  /** Reads the posting account's messages page by page, back to `since`, and returns how far it got. */
+  async function readBack(live, filter, since) {
+    const seen = new Set();
+    let until;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const batch = await live.session.readRemote([{ kinds: [9], ...filter, since, limit: PAGE, ...(until ? { until } : {}) }]);
+      if (posted.live !== live) return since;
+      const before = seen.size;
+      for (const event of batch) seen.add(event.id);
+      learn(live, batch);
+      if (batch.length < PAGE || seen.size === before) return since;
+      until = Math.min(...batch.map((event) => event.created_at));
+    }
+    return until;
   }
   /** Older reviews for other people in the viewer's rooms, read once when somebody asks for everyone's. */
   async function readRooms() {
@@ -828,19 +972,7 @@ export function apply(ctx) {
     try {
       const rooms = (live.session.channels.list().channels || []).filter((channel) => joined(channel, live.viewer)).map((channel) => channel.id);
       const since = nowSeconds() - ROOM_DAYS * 86400;
-      const seen = new Set();
-      let until;
-      let full = rooms.length > 0;
-      for (let page = 0; full && page < MAX_PAGES; page++) {
-        const batch = await live.session.readRemote([{ kinds: [9], authors: live.authors, "#h": rooms, since, limit: PAGE, ...(until ? { until } : {}) }]);
-        if (posted.live !== live) return;
-        const before = seen.size;
-        for (const event of batch) seen.add(event.id);
-        learn(live, batch);
-        full = batch.length >= PAGE && seen.size > before;
-        if (batch.length) until = Math.min(...batch.map((event) => event.created_at));
-      }
-      live.rooms = { status: "ready", since: full && until ? until : since };
+      live.rooms = { status: "ready", since: rooms.length ? await readBack(live, { authors: live.authors, "#h": rooms }, since) : since };
     } catch (reason) {
       live.rooms = { status: "error", error: messageOf(reason) };
     }
@@ -857,7 +989,9 @@ export function apply(ctx) {
     const author = POSTERS.has(message.workflowOwnerId) ? message.workflowOwnerId : message.signerId ? "" : message.authorId;
     if (message.threadRootId || message.replyParentId || !POSTERS.has(author)) return null;
     const mentions = (message.mentions || []).filter((key) => !message.workflowOwnerId || key !== message.workflowOwnerId);
-    return { id: message.id, kind: 9, pubkey: author, created_at: message.createdAt, content: message.content, tags: [["h", message.channelId], ...mentions.map((key) => ["p", key])], fromMessage: true };
+    // Buzz takes pictures out of `content`; `sourceContent` is the text as posted, which later reads are compared with.
+    const files = (message.attachments || []).filter((file) => file.kind === "image").map((file) => ["imeta", `url ${file.url}`, `m ${file.mime || "image/*"}`]);
+    return { id: message.id, kind: 9, pubkey: author, created_at: message.createdAt, content: message.sourceContent || message.content, tags: [["h", message.channelId], ...mentions.map((key) => ["p", key]), ...files], fromMessage: true };
   }
 
   const nameOf = (pubkey) => {
@@ -870,8 +1004,111 @@ export function apply(ctx) {
     if (!posted.live || posted.live.session !== session) throw new Error("Buzz reconnected or switched community, so nothing was sent. Decide it again.");
   };
 
+  // Decisions not known to have arrived, kept on this computer so that closing Buzz can't lose one without a word:
+  // { verdict, comment, shown, at, sent? }, where `sent` is the reply's id once Buzz has it. One is never sent from here.
+  const NOTES = "nexus.reviews:unsent:";
+  function readNotes(scope) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(NOTES + scope) || "{}");
+      const good = ([, one]) => one && Object.hasOwn(DOING, one.verdict) && typeof one.comment === "string" && typeof one.shown === "string" && Date.now() - one.at < MINE_DAYS * 86400000;
+      return saved && typeof saved === "object" ? Object.fromEntries(Object.entries(saved).filter(good)) : {};
+    } catch {
+      return {};
+    }
+  }
+  /** Keeps `note` for a review, or drops it when null. False when this computer can't keep it. */
+  function keep(scope, key, note) {
+    const live = posted.live && posted.live.scope === scope ? posted.live : null;
+    if (live && note) live.notes[key] = note;
+    else if (live) delete live.notes[key];
+    try {
+      const all = readNotes(scope);
+      if (note) all[key] = note;
+      else delete all[key];
+      if (Object.keys(all).length) localStorage.setItem(NOTES + scope, JSON.stringify(all));
+      else localStorage.removeItem(NOTES + scope);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /** Drops the notes of answers that arrived, and shows the others as not sent. */
+  function settle() {
+    const live = posted.live;
+    if (!live) return;
+    for (const [key, note] of Object.entries(live.notes)) {
+      const wait = waitOf(key);
+      const isFiled = key.startsWith("filed:");
+      const item = isFiled ? ((filed.parsed && filed.parsed.items) || []).find((one) => `filed:${one.id}` === key) : posted.items.find((one) => one.id === key);
+      if (!item) continue;
+      const mine = isFiled ? item.status !== "open" && item.decision && item.decision.by === live.viewer && item.decision.at * 1000 > note.at - 60000 : item.answer && item.answer.by === live.viewer;
+      if (mine) {
+        keep(live.scope, key, null);
+        if (wait && wait.phase === "failed" && !wait.saved) pending.delete(key);
+        continue;
+      }
+      if (wait || (!isFiled && (item.unsent || !item.checked))) continue;
+      const left = note.at + UNDO_MS + 2000 - Date.now();
+      // Another Buzz window may still be counting down.
+      if (left > 0) setTimeout(() => posted.live === live && tellPosted(), left);
+      else pending.set(key, { scope: live.scope, verdict: note.verdict, comment: note.comment, shown: note.shown, phase: "failed", batch: { size: 1 }, error: item.status === "open" ? "Buzz closed or reconnected first." : "It was answered or closed first." });
+    }
+  }
+
+  /** Looks for the viewer's unconfirmed reply in the thread. Reads only. */
+  async function lookFor(live, item) {
+    const { id } = item.unsent;
+    const events = await live.session.readRemote(
+      [
+        { kinds: [9], ids: [id], limit: 1 },
+        { kinds: [9], "#e": [item.id], limit: PAGE },
+        { kinds: [5, 9005, 40003], "#e": [item.id, id], limit: PAGE },
+      ],
+      { signal: AbortSignal.timeout(15000) },
+    );
+    sameSession(live.session);
+    const found = events.some((event) => event.id === id);
+    if (found) live.confirmed.add(id);
+    else live.missing.add(id);
+    takeEvents(live, events);
+    tellPosted();
+    return found;
+  }
+  /** Checks the thread again for an unconfirmed reply. Only when it isn't there is it sent again, as the very same signed
+   * message: one the relay has already is not added twice. */
+  async function sendSame(item, session) {
+    sameSession(session);
+    const live = posted.live;
+    if (await lookFor(live, item)) return;
+    const now = posted.items.find((one) => one.id === item.id);
+    if (!now || now.status !== "open") return;
+    if (shownOf(now) !== shownOf(item) || now.editedAt > item.unsent.at) throw new Error("The review changed since. Undo your answer and decide it again.");
+    const { id } = item.unsent;
+    if (!session.outbox || !session.outbox.snapshot().some((one) => one.event.id === id)) {
+      // Buzz doesn't have it and the thread doesn't either, so it was never sent. The note becomes "Not sent".
+      const { sent, ...note } = live.notes[item.id] || {};
+      if (sent) keep(live.scope, item.id, note);
+      return;
+    }
+    live.late.delete(id);
+    live.looked.delete(id);
+    live.missing.delete(id);
+    session.outbox.retry(id);
+  }
+  /** Takes back an answer that didn't arrive: Buzz won't send it any more. */
+  async function dropUnsent(item, session) {
+    sameSession(session);
+    const { id } = item.unsent;
+    const { outbox } = session;
+    if (outbox && outbox.snapshot().some((one) => one.event.id === id)) await outbox.dismiss(id);
+    if (!posted.live || posted.live.session !== session) return;
+    posted.live.events.delete(id);
+    keep(posted.live.scope, item.id, null);
+    tellPosted();
+  }
+
   /** Posts the viewer's answer as their own reply in the review's thread, if the review still is what they saw. */
-  async function sendAnswer(item, verdict, comment, session) {
+  async function sendAnswer(item, verdict, comment, session, instead) {
     sameSession(session);
     const live = posted.live;
     const events = await session.readRemote(
@@ -888,14 +1125,31 @@ export function apply(ctx) {
     tellPosted();
     const now = posted.items.find((one) => one.id === item.id);
     if (!now) throw new Error("That review is gone, or you left its room.");
+    // Already there, for example from another computer: the answer on screen is the one in the thread.
+    if (now.answer && now.answer.by === live.viewer) return;
     if (now.status !== "open") throw new Error(now.answer ? `Already answered by ${nameOf(now.answer.by)}. Nothing was sent.` : "That review is already closed. Nothing was sent.");
-    if (now.text !== item.text) throw new Error("The review changed while you were deciding. Read it again; nothing was sent.");
+    if (shownOf(now) !== shownOf(item)) throw new Error("The review changed while you were deciding. Read it again; nothing was sent.");
     if (!now.mine || readOnlyChannel(now.channel)) throw new Error("You can't answer this review here.");
+    // An earlier answer that never left is removed first, so only this one can arrive.
+    if (instead) {
+      await session.outbox.dismiss(instead);
+      sameSession(session);
+      live.events.delete(instead);
+    }
     const content = answerText(verdict, comment);
+    live.answering.add(now.id);
     const id = session.messages.reply(now.channelId, now.id, content);
+    const note = live.notes[now.id];
+    if (note) keep(live.scope, now.id, { ...note, sent: id });
     // Shown as sending at once, so there is no moment in which it could be pressed again.
     if (!live.events.has(id)) live.events.set(id, { id, kind: 9, pubkey: live.viewer, created_at: nowSeconds(), content, tags: [["h", now.channelId], ["e", now.id, "", "reply"]], delivery: "sending" });
+    // Buzz gives up after 10 seconds. If it says nothing at all, stop calling it "sending".
+    setTimeout(() => {
+      live.late.add(id);
+      if (posted.live === live) tellPosted();
+    }, LATE_MS);
     tellPosted();
+    follow(live);
   }
 
   // Filed reviews: the #reviews canvas, one copy for every screen. Saves go one at a time, so they never race each other.
@@ -910,6 +1164,7 @@ export function apply(ctx) {
       const event = await canvas.read(home.id);
       if (!mineStill()) return;
       Object.assign(filed, { parsed: parseReviews(event ? event.content : ""), error: "" });
+      settle();
     } catch (reason) {
       if (!mineStill()) return;
       filed.error = messageOf(reason);
@@ -948,7 +1203,7 @@ export function apply(ctx) {
   };
   async function sendFiled(item, verdict, comment, session) {
     sameSession(session);
-    const { viewer } = posted.live;
+    const { viewer, scope } = posted.live;
     const said = comment || (verdict === "rejected" ? "Rejected." : "");
     const decision = { by: viewer, at: nowSeconds(), ...(verdict === "rejected" ? { verdict } : {}), ...(said ? { comment: said } : {}) };
     await saveFiled((items) => {
@@ -957,6 +1212,7 @@ export function apply(ctx) {
         throw new Error("The review changed while you were deciding. Read it again; nothing was saved.");
       return next;
     });
+    keep(scope, `filed:${item.id}`, null);
     if (!threadRoom(item)) return;
     try {
       sameSession(session);
@@ -970,32 +1226,50 @@ export function apply(ctx) {
       const agent = profile && profile.isAgent && (threadRoom(item).members || []).includes(event.pubkey) ? profile.name : "";
       session.messages.reply(channel, rootOf(event) || id, `${agent ? `@${agent} ` : ""}${filedText(item.title, verdict, comment)}`, agent ? [event.pubkey] : []);
     } catch (reason) {
-      throw new Error(`Saved in #reviews, but its agent's thread wasn't told: ${messageOf(reason)}`);
+      throw Object.assign(new Error(`Saved in #reviews, but its agent's thread wasn't told: ${messageOf(reason)}`), { saved: true });
     }
   }
 
-  // Decisions waiting for Undo. They live here, not in a screen, so leaving the page neither loses nor repeats one.
-  const pending = new Map(); // entry key -> { verdict, phase: "undo" | "sending" | "failed", until, batch, error }
-  /** `jobs`: [{ key, run }]. One press, one wait and one Undo for all of them. Nothing is sent before the wait ends. */
-  function propose(jobs, verdict) {
+  // Decisions waiting for Undo, being sent, or not sent. They live here, not in a screen, so leaving the page neither loses
+  // nor repeats one.
+  const pending = new Map(); // entry key -> { scope, verdict, comment, shown, phase: "undo" | "sending" | "failed", batch, error?, saved? }
+  const waitOf = (key) => {
+    const wait = pending.get(key);
+    return wait && posted.live && wait.scope === posted.live.scope ? wait : undefined;
+  };
+  const busy = (key) => !!waitOf(key) && waitOf(key).phase !== "failed";
+  /** `jobs`: [{ key, shown, run }]. One press, one wait and one Undo for all of them. Nothing is sent before the wait ends. */
+  function propose(jobs, verdict, comment) {
+    const { scope } = posted.live;
     const batch = { until: Date.now() + UNDO_MS, size: jobs.length };
-    const mine = (key) => pending.get(key) && pending.get(key).batch === batch;
-    for (const { key } of jobs) pending.set(key, { verdict, phase: "undo", batch });
+    for (const { key, shown } of jobs) {
+      pending.set(key, { scope, verdict, comment, shown, phase: "undo", batch });
+      if (!keep(scope, key, { verdict, comment, shown, at: Date.now() })) batch.unkept = true;
+    }
     batch.timer = setTimeout(() => {
-      for (const { key, run } of jobs) {
-        if (!mine(key)) continue;
-        pending.set(key, { verdict, phase: "sending", batch });
-        run().then(
-          () => mine(key) && pending.delete(key),
-          (reason) => mine(key) && pending.set(key, { verdict, phase: "failed", batch, error: messageOf(reason) }),
-        ).then(changed);
-      }
-      changed();
+      for (const { key, run } of jobs) if (pending.get(key) && pending.get(key).batch === batch) attempt(key, run);
     }, UNDO_MS);
     changed();
   }
+  /** Runs one decision now. What fails stays in view as not sent, with the reason. */
+  function attempt(key, run) {
+    const wait = { ...pending.get(key), phase: "sending" };
+    pending.set(key, wait);
+    changed();
+    const still = () => pending.get(key) === wait;
+    run().then(
+      () => still() && pending.delete(key),
+      (reason) => still() && pending.set(key, { ...wait, phase: "failed", error: messageOf(reason), saved: !!(reason && reason.saved) }),
+    ).then(tellPosted);
+  }
+  /** Takes decisions back that aren't being sent. */
   function undo(keys) {
-    for (const key of keys) if (pending.get(key) && pending.get(key).phase === "undo") pending.delete(key);
+    for (const key of keys)
+      if (waitOf(key) && waitOf(key).phase !== "sending") {
+        const { scope, saved } = waitOf(key);
+        pending.delete(key);
+        if (!saved) keep(scope, key, null);
+      }
     changed();
   }
 
@@ -1003,11 +1277,11 @@ export function apply(ctx) {
   function entriesNow() {
     const live = posted.live;
     const fromRooms = posted.items.map((item) => ({
-      key: item.id, source: "posted", item, title: item.question, room: roomName(item.channel), roomId: item.channelId, at: item.at,
-      status: item.status, mine: item.mine, shown: item.text,
+      key: item.id, source: "posted", item, title: item.question[0].toUpperCase() + item.question.slice(1), room: roomName(item.channel), roomId: item.channelId, at: item.at,
+      status: item.status, mine: item.mine, shown: shownOf(item),
       canAnswer: item.status === "open" && item.mine && item.checked && !item.unsent && !readOnlyChannel(item.channel),
       ask: (item.rows.find(([label]) => label === "If yes") || [])[1] || "",
-      run: (verdict, comment, session) => sendAnswer(item, verdict, comment, session),
+      run: (verdict, comment, session, instead) => sendAnswer(item, verdict, comment, session, instead),
     }));
     const home = filed.home;
     const canWrite = !!home && !readOnlyChannel(home) && filed.canvas.available !== false;
@@ -1024,15 +1298,29 @@ export function apply(ctx) {
   /** Which list an entry is in: to decide, answered with the agent still to report back, or done. */
   const laneOf = (entry) =>
     entry.status === "open" ? "open" : entry.source === "posted" && entry.item.answer && !entry.item.closed ? "follow" : "done";
-  function startDecision(entries, verdict, comment) {
+  /** `instead`: the viewer's own reply that failed and that this one replaces. */
+  function startDecision(entries, verdict, comment, instead) {
     const live = posted.live;
     if (!live) return;
-    propose(entries.map((entry) => ({ key: entry.key, run: () => entry.run(verdict, comment, live.session) })), verdict);
+    propose(entries.map((entry) => ({ key: entry.key, shown: entry.shown, run: () => entry.run(verdict, comment, live.session, instead) })), verdict, comment);
+  }
+  /** Reviews that wait for the viewer. One counts until its answer is known to have arrived. */
+  const waitingCount = () => entriesNow().filter((entry) => entry.mine && entry.status === "open").length;
+  /** "Not sent" and the like for the viewer's own answer to an entry, or "". */
+  function trouble(entry) {
+    const wait = waitOf(entry.key);
+    if (wait && wait.phase !== "failed") return "";
+    const unsent = entry.source === "posted" ? entry.item.unsent : null;
+    if (unsent && unsent.state === "unknown") return "Couldn't confirm";
+    if (unsent && unsent.state === "failed") return "Not sent";
+    return wait ? (wait.saved ? "Agent not told" : "Not sent") : "";
   }
 
   // ---------- Deciding: the same controls in a message, on the page and in the side panel ----------
 
   const DOING = { approved: "Approving", changes: "Asking for changes", rejected: "Rejecting" };
+  const CHOICE = { approved: "Approve", changes: "Request changes", rejected: "Reject" };
+  const choiceOf = ({ verdict, comment }) => `${CHOICE[verdict]}${comment ? `, "${comment}"` : ""}`;
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
   /** Re-renders twice a second while a countdown shows. */
@@ -1058,8 +1346,7 @@ export function apply(ctx) {
     const { item } = entry;
     const answer = entry.source === "posted" ? item.answer : entry.status === "open" ? null : item.decision;
     if (!answer) return entry.source === "posted" && item.closed ? item.closed.text : LABEL[entry.status];
-    const sending = answer.sending ? " (sending)" : "";
-    const line = `${LABEL[entry.status]} by ${nameOf(answer.by)} ${relativeTime(answer.at)}${sending}${answer.comment ? `: "${answer.comment}"` : "."}`;
+    const line = `${LABEL[entry.status]} by ${nameOf(answer.by)} ${relativeTime(answer.at)}${answer.comment ? `: "${answer.comment}"` : "."}`;
     if (entry.source !== "posted") return line;
     return item.closed ? `${line}\n${item.closed.text}` : `${line} Waiting for the agent to report back in the thread.`;
   }
@@ -1070,29 +1357,66 @@ export function apply(ctx) {
     const [comment, setComment] = useState("");
     const [asking, setAsking] = useState(null);
     const [error, setError] = useState("");
+    const wait = waitOf(entry.key);
     useEffect(() => {
-      setComment("");
+      setComment((wait && wait.phase === "failed" && wait.comment) || "");
       setAsking(null);
       setError("");
     }, [entry.key, entry.shown]);
-    const wait = pending.get(entry.key);
     const seconds = useCountdown(wait && wait.phase === "undo" ? wait.batch.until : 0);
-    const note = (text, extra) => h("div", { role: "status", style: styles.row }, h("span", { style: styles.muted }, text), extra);
+    const small = (label, onClick, variant) => h(Button, { size: "sm", variant, onClick }, label);
+    const note = (text, ...extra) => h("div", { role: "status", style: styles.row }, h("span", { style: styles.muted }, text), ...extra);
+    const alert = (text, ...extra) => h("div", { role: "alert", style: styles.row }, h("span", { style: styles.danger }, text), ...extra);
+    const takeBack = (choice, act) => () => {
+      setComment(choice.comment || "");
+      act();
+    };
 
-    if (wait && wait.phase === "undo") return note(`${DOING[wait.verdict]} in ${seconds} s`, h(Button, { size: "sm", onClick: () => undo([entry.key]) }, "Undo"));
+    if (!posted.live) return null;
+    if (wait && wait.phase === "undo") return note(`${DOING[wait.verdict]} in ${seconds} s.${wait.batch.unkept ? " Keep Buzz open until then." : ""}`, small("Undo", takeBack(wait, () => undo([entry.key]))));
     if (wait && wait.phase === "sending") return note("Sending...");
-    const failed = wait
-      ? h("div", { role: "alert", style: styles.row }, h("span", { style: styles.danger }, wait.error), h(Button, { size: "sm", variant: "ghost", onClick: () => { pending.delete(entry.key); changed(); } }, "Dismiss"))
-      : null;
 
-    if (entry.source === "posted" && entry.status === "open") {
-      const { item } = entry;
-      if (!item.mine) return h("p", { style: styles.faint }, item.people.length ? `Waiting for ${item.people.map(nameOf).join(" or ")} to answer.` : "This review mentions nobody, so only its thread can answer it.");
-      if (item.unsent) {
-        const outbox = posted.live && posted.live.session.outbox;
-        return note("Your answer didn't send.", outbox && outbox.retry ? h(Button, { size: "sm", onClick: () => outbox.retry(item.unsent) }, "Send it again") : null);
+    const { item } = entry;
+    const isPosted = entry.source === "posted";
+    const unsent = isPosted ? item.unsent : null;
+    const { session } = posted.live;
+    const thread = isPosted ? small("Open the thread", () => openThread(item), "ghost") : null;
+    const why = wait ? ` ${wait.error}` : "";
+    if (unsent) {
+      const now = (run) => () => {
+        pending.set(entry.key, { scope: posted.live.scope, verdict: unsent.verdict, comment: unsent.comment || "", shown: entry.shown, batch: { size: 1 } });
+        attempt(entry.key, run);
+      };
+      const drop = small("Undo", takeBack(unsent, now(() => dropUnsent(item, session))));
+      if (unsent.state === "sending") return note("Sending...");
+      if (entry.status !== "open") return alert(`Your own answer (${choiceOf(unsent)}) ${unsent.state === "failed" ? "wasn't sent" : "couldn't be confirmed"}.`, unsent.state === "failed" ? drop : null);
+      const stale = item.editedAt > unsent.at;
+      if (unsent.state === "unknown") {
+        const missing = posted.live.missing.has(unsent.id);
+        return alert(
+          `Couldn't confirm that your answer arrived: ${choiceOf(unsent)}.${missing ? " It isn't in the thread yet." : ""}${why}`,
+          stale && missing ? null : small("Check and send again", now(() => sendSame(item, session))),
+          missing ? drop : null,
+          thread,
+        );
       }
-      if (!item.checked) return note("Checking for answers...");
+      return alert(
+        `Not sent: ${choiceOf(unsent)}.${stale ? " The review changed since, so read it again." : ""}${why}`,
+        stale ? null : small("Send again", () => startDecision([entry], unsent.verdict, unsent.comment || "", unsent.id)),
+        drop,
+      );
+    }
+    let failed = null;
+    if (wait) {
+      const same = entry.canAnswer && wait.shown === entry.shown;
+      const text = wait.saved ? wait.error : `Not sent: ${choiceOf(wait)}.${why}`;
+      failed = alert(text, same ? small("Send again", () => startDecision([entry], wait.verdict, wait.comment)) : null, same ? small("Undo", takeBack(wait, () => undo([entry.key]))) : small("Dismiss", () => undo([entry.key]), "ghost"));
+      if (same) return failed;
+    }
+
+    if (isPosted && entry.status === "open") {
+      if (!item.mine) return h("p", { style: styles.faint }, item.people.length ? `Waiting for ${item.people.map(nameOf).join(" or ")} to answer.` : "This review mentions nobody, so only its thread can answer it.");
+      if (!item.checked) return note("Checking for answers...", thread);
     }
     if (!entry.canAnswer) return failed;
 
@@ -1103,21 +1427,21 @@ export function apply(ctx) {
         return setAsking(verdict);
       }
       if (verdict === "changes" && !said) return setError("Say what to change, so the agent knows.");
-      pending.delete(entry.key);
       startDecision([entry], verdict, said);
     };
-    const thread = entry.source === "filed" ? threadRoom(entry.item) : null;
+    const told = isPosted ? null : threadRoom(item);
     const where =
       entry.source === "posted"
         ? `Posts your answer as your own reply in this review's thread, after ${UNDO_MS / 1000} seconds to undo.`
-        : thread
-          ? `Saved in ${roomName(filed.home)}, and posted as your own reply in the agent's thread in ${roomName(thread)}.`
+        : told
+          ? `Saved in ${roomName(filed.home)}, and posted as your own reply in the agent's thread in ${roomName(told)}.`
           : `Saved in ${roomName(filed.home)}. The agent reads it on its next run.`;
     return h(
       "div",
       { style: { display: "flex", flexDirection: "column", gap: "var(--space-2, 8px)" } },
       failed,
-      roomy || asking
+      item.unread ? note("Earlier answers didn't load. The thread is read again before yours is posted.", thread) : null,
+      roomy || asking || comment
         ? h("textarea", {
             "aria-label": "Comment for the agent",
             placeholder: asking === "rejected" ? "Why not? Optional; press Reject again to send" : asking === "changes" ? "What should change?" : "Comment for the agent (needed to request changes)",
@@ -1141,6 +1465,10 @@ export function apply(ctx) {
 
   // ---------- The card under a review's message ----------
 
+  function openThread(item) {
+    const { viewer, origin } = posted.live;
+    void ctx.navigation.open({ version: 1, kind: "conversation", scope: { viewer, communityOrigin: origin }, channelId: item.channelId, messageId: item.id, threadRootId: item.id });
+  }
   function openFull(key) {
     void ctx.navigation.open({ version: 1, kind: "page", pluginId: PLUGIN_ID, pageId: "reviews", route: { version: 1, params: { review: key } } });
   }
@@ -1155,6 +1483,10 @@ export function apply(ctx) {
     useShared();
     useEffect(() => noteMessage(message), [message.id, posted.live]);
     const entry = entriesNow().find((one) => one.key === message.id);
+    if (!posted.live) {
+      const note = posted.held && readNotes(posted.held.scope)[message.id];
+      return h("p", { role: "status", style: styles.muted }, note && !note.sent ? `Not connected. Your answer (${choiceOf(note)}) hasn't been sent.` : "Not connected. You can answer this review once Buzz is back online.");
+    }
     if (!entry) return null;
     const beside = `${PANEL}${entry.key}`;
     return h(
@@ -1163,6 +1495,7 @@ export function apply(ctx) {
       entry.status === "open"
         ? h(Decide, { entry, roomy: false })
         : h("p", { role: "status", style: { ...styles.muted, whiteSpace: "pre-wrap" } }, answerLine(entry).split("\n")[0]),
+      entry.status !== "open" && trouble(entry) ? h(Decide, { entry, roomy: false }) : null,
       entry.status === "open" && entry.item.remark ? h("p", { style: styles.faint }, remarkLine(entry.item)) : null,
       h(
         "div",
@@ -1324,6 +1657,8 @@ export function apply(ctx) {
       void loadFiled();
       const live = posted.live;
       if (!live) return;
+      live.rested.clear();
+      follow(live);
       if (live.fresh) void live.fresh.refresh();
       if (live.replies) void live.replies.refresh();
       if (everyone) {
@@ -1368,7 +1703,7 @@ export function apply(ctx) {
     }, [currentKey, picked]);
     useEffect(() => setReopenError(""), [currentKey]);
 
-    const free = shown.filter((entry) => entry.canAnswer && !pending.has(entry.key));
+    const free = shown.filter((entry) => entry.canAnswer && !busy(entry.key));
     // A tick covers the version it was put on: a review that changed since is not ticked any more.
     const chosen = free.filter((entry) => ticked.get(entry.key) === entry.shown);
     const tick = (entry, on) =>
@@ -1387,7 +1722,7 @@ export function apply(ctx) {
       clearTicks();
     };
     // One decided alone shows its Undo beside it, and here once another review is on screen.
-    const batches = [...new Set([...pending].filter(([key, one]) => one.phase === "undo" && (one.batch.size > 1 || key !== currentKey)).map(([, one]) => one.batch))];
+    const batches = [...new Set([...pending].filter(([key, one]) => busy(key) && one.phase === "undo" && (one.batch.size > 1 || key !== currentKey)).map(([, one]) => one.batch))];
     useCountdown(batches.length ? batches[0].until : 0);
 
     const move = (event) => {
@@ -1426,7 +1761,16 @@ export function apply(ctx) {
     const live = posted.live;
     const unreadable = filed.parsed && !filed.parsed.error ? filed.parsed.unreadable.length : 0;
     const homeName = home ? roomName(home) : "";
+    const lost = all.filter(trouble);
     const notes = [
+      lost.length
+        ? h(
+            "div",
+            { key: "lost", role: "alert", style: styles.row },
+            h("span", { style: styles.danger }, `${plural(lost.length, "answer")} of yours didn't get through or couldn't be confirmed.`),
+            h(Button, { size: "sm", onClick: () => { setTab(laneOf(lost[0])); setRoom(""); setSearch(""); setEveryone(everyone || !lost[0].mine); setPicked(lost[0].key); } }, "Show"),
+          )
+        : null,
       filed.error && home ? h("p", { key: "load", role: "alert", style: styles.danger }, `Filed reviews didn't load: ${filed.error}`) : null,
       filed.parsed && filed.parsed.error ? h("p", { key: "canvas", role: "alert", style: styles.danger }, filed.parsed.error) : null,
       unreadable ? h("p", { key: "bad", role: "status", style: styles.danger }, `${plural(unreadable, "record")} in ${homeName}'s canvas can't be read and ${unreadable === 1 ? "is" : "are"} left as written.`) : null,
@@ -1478,8 +1822,8 @@ export function apply(ctx) {
         : null;
 
     const row = (entry) => {
-      const wait = pending.get(entry.key);
-      const state = wait ? (wait.phase === "failed" ? "Problem, open it" : `${DOING[wait.verdict]}...`) : entry.status !== "open" ? LABEL[entry.status] : relativeTime(entry.at);
+      const wait = busy(entry.key) && waitOf(entry.key);
+      const state = wait ? `${DOING[wait.verdict]}...` : trouble(entry) ? trouble(entry) : entry.item.unsent ? "Sending..." : entry.status !== "open" ? LABEL[entry.status] : relativeTime(entry.at);
       const kind = entry.source === "filed" ? [entry.item.kind === "media" ? "Media" : "Page", entry.item.by] : [entry.item.practice ? "Practice" : "", entry.mine ? "" : `for ${entry.item.who}`];
       return h(
         "li",
@@ -1497,7 +1841,7 @@ export function apply(ctx) {
     };
     const listColumn = h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "var(--space-3, 12px)", minWidth: 0 } },
+      { key: "list", style: styles.stack },
       bar,
       ...groups.map((group) =>
         h(
@@ -1509,6 +1853,8 @@ export function apply(ctx) {
       ),
     );
 
+    // Beside the chat, the review that was opened comes before the list.
+    const detail = current ? h(Detail, { key: current.key, entry: current, open, reopenError, reopen: () => void reopen(current) }) : null;
     const loading = (home && !filed.parsed && !filed.error) || !live;
     const empty = loading ? "Loading reviews..." : tab === "open" ? (everyone ? "Nothing is waiting for a review." : "Nothing is waiting for you.") : tab === "follow" ? "No answered review is waiting for its agent." : "No finished reviews yet.";
     return h(
@@ -1518,7 +1864,7 @@ export function apply(ctx) {
       filters,
       ...notes,
       current
-        ? h("div", { style: compact ? styles.stack : styles.split }, listColumn, h(Detail, { key: current.key, entry: current, open, reopenError, reopen: () => void reopen(current) }))
+        ? h("div", { style: compact ? styles.stack : styles.split }, ...(compact && asked ? [detail, listColumn] : [listColumn, detail]))
         : h("p", { role: "status", style: styles.muted }, empty),
       where,
     );
@@ -1533,6 +1879,69 @@ export function apply(ctx) {
     }
   }
 
+  /** The address Buzz serves a posted picture from, or null for anything outside this community's own storage. */
+  function mediaSrc(url, channelId) {
+    const { session, origin } = posted.live;
+    const at = new URL(url);
+    if (at.origin !== origin || at.search || at.hash || !/^\/media\/[0-9a-f]{64}(\.[a-z0-9]{1,8})?$/.test(at.pathname)) return null;
+    // Buzz answers its own storage with a signed address, and any other host with the address unchanged.
+    const src = typeof session.media === "function" ? session.media(url, undefined, channelId) : null;
+    return src && src !== url ? src : null;
+  }
+  /** A posted review's pictures. Whatever happens to one, the question and the buttons are elsewhere and stay. */
+  const PostedPictures = ({ item }) =>
+    h(
+      "div",
+      { style: { ...styles.stack, flex: "1 1 12rem" } },
+      ...item.pictures.map(({ url, alt }) => {
+        const src = mediaSrc(url, item.channelId);
+        const said = alt || `Picture sent with the review: ${item.question}`;
+        if (src) return h(PostedPicture, { key: url, src, alt: said, item });
+        return new URL(url).origin === posted.live.origin
+          ? h("p", { key: url, style: styles.muted }, "This picture can't be shown here. ", h("button", { type: "button", style: styles.linkButton, onClick: () => openThread(item) }, "Open the message"))
+          : h("p", { key: url, style: { ...styles.muted, overflowWrap: "anywhere" } }, "Picture on another site, not loaded: ", h("a", { href: url, target: "_blank", rel: "noreferrer noopener", style: { color: "var(--text-link)" } }, url));
+      }),
+    );
+  function PostedPicture({ src, alt, item }) {
+    const [broken, setBroken] = useState(false);
+    const [large, setLarge] = useState(false);
+    const [zoom, setZoom] = useState(null);
+    const box = useRef(null);
+    useEffect(() => {
+      const dialog = box.current;
+      if (large && dialog && !dialog.open) dialog.showModal ? dialog.showModal() : dialog.setAttribute("open", "");
+    }, [large]);
+    if (broken)
+      return h(
+        "div",
+        { role: "status", style: styles.row },
+        h("span", { style: styles.muted }, `The picture didn't load (${alt}).`),
+        h(Button, { size: "sm", onClick: () => setBroken(false) }, "Try again"),
+        h(Button, { size: "sm", variant: "ghost", onClick: () => openThread(item) }, "Open the message"),
+      );
+    const close = () => {
+      setLarge(false);
+      setZoom(null);
+    };
+    return h(
+      React.Fragment,
+      null,
+      h(
+        "button",
+        { type: "button", "aria-label": `Enlarge: ${alt}`, title: "Click to enlarge", style: styles.thumb, onClick: () => setLarge(true) },
+        h("img", { src, alt, referrerPolicy: "no-referrer", onError: () => setBroken(true), style: { display: "block", maxWidth: "100%", maxHeight: "22rem", margin: "auto", objectFit: "contain" } }),
+      ),
+      large
+        ? h(
+            "dialog",
+            { ref: box, "aria-label": alt, onClose: close, onKeyDown: (event) => event.stopPropagation(), style: styles.dialog },
+            h("div", { style: { ...styles.row, justifyContent: "space-between" } }, h(ZoomControls, { zoom, onZoom: setZoom }), h(Button, { size: "sm", onClick: close }, "Close")),
+            h("div", { style: styles.frame }, h(Zoom, { src, alt, zoom, onZoom: setZoom })),
+          )
+        : null,
+    );
+  }
+
   function Detail({ entry, open, reopen, reopenError }) {
     const { item } = entry;
     const isFiled = entry.source === "filed";
@@ -1545,6 +1954,11 @@ export function apply(ctx) {
       { style: styles.stack },
       h("h2", { style: { margin: 0, overflowWrap: "anywhere" } }, entry.title),
       h("p", { style: styles.muted }, about.filter(Boolean).join(" · ")),
+      h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: "var(--space-4, 16px)" } }, h("div", { style: { ...styles.stack, flex: "2 1 14rem" } }, ...body()), !isFiled && item.pictures.length ? h(PostedPictures, { item }) : null),
+    );
+
+    function body() {
+      return [
       isFiled && item.note ? h("p", { style: { margin: 0, whiteSpace: "pre-wrap" } }, item.note) : null,
       isFiled
         ? null
@@ -1578,14 +1992,15 @@ export function apply(ctx) {
       entry.status === "open" ? null : h("p", { role: "status", style: { ...styles.muted, whiteSpace: "pre-wrap" } }, ...withLinks(answerLine(entry))),
       entry.status === "open" && item.remark ? h("p", { style: styles.faint }, remarkLine(item)) : null,
       h(Decide, { entry, roomy: true }),
-      entry.canReopen && !pending.has(entry.key)
+      entry.canReopen && !waitOf(entry.key)
         ? h("div", { style: styles.row }, h(Button, { variant: "ghost", onClick: reopen }, "Reopen"), item.thread ? h("span", { style: styles.faint }, "Reopening doesn't tell the agent; say so in its thread.") : null)
         : null,
       !isFiled && item.answer && item.answer.by === (posted.live && posted.live.viewer) && !item.closed
         ? h("p", { style: styles.faint }, "To take your answer back, delete your reply in the thread. If the agent has acted already, tell it there.")
         : null,
       reopenError ? h("p", { role: "alert", style: styles.danger }, reopenError) : null,
-    );
+      ];
+    }
   }
 
   function Pictures({ item }) {
@@ -1628,7 +2043,13 @@ export function apply(ctx) {
   /** How many reviews wait for the viewer: posted ones, and filed ones once the page has read them. */
   function Badge() {
     useShared();
-    const count = entriesNow().filter((entry) => entry.mine && entry.status === "open" && !pending.has(entry.key)).length;
+    let count = 0;
+    if (posted.live) count = waitingCount();
+    else {
+      // Offline: the last count stays, for the same person and community.
+      const { status, scope } = ctx.relay.snapshot();
+      if (posted.held && status !== "ready" && scope === posted.held.scope) count = posted.held.count;
+    }
     return count ? h("span", { "aria-label": `${count} to decide`, style: { fontVariantNumeric: "tabular-nums" } }, count > 99 ? "99+" : String(count)) : null;
   }
   /** In a room's header, only while a review waits there. */
@@ -1668,7 +2089,7 @@ export function apply(ctx) {
     const off = ctx.relay.subscribe(syncPosted);
     return () => {
       off();
-      // A decision still in its undo wait is dropped with the plugin: nothing was sent.
+      // A decision still in its undo wait isn't sent. Its note stays, so the next start shows it as not sent.
       for (const one of pending.values()) clearTimeout(one.batch.timer);
       pending.clear();
       closePosted();

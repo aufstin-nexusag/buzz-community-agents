@@ -175,7 +175,12 @@ test("the first plain answer from somebody the review names counts, and nobody e
   assert.equal(open.remark.by, ann);
   const done = read([reply(4, me, "No."), reply(3, ann, "Yes")]);
   assert.deepEqual([done.status, done.answer.by, done.closed], ["approved", ann, null]);
-  assert.equal(read([reply(3, me, "Yes.", { delivery: "failed" })]).status, "open", "an unsent answer is none");
+  const failed = read([reply(3, me, "Yes.", { delivery: "failed" })]);
+  assert.equal(failed.status, "open", "an unsent answer is none");
+  assert.deepEqual([failed.unsent.id, failed.unsent.state, failed.unsent.verdict], [id(3), "failed", "approved"]);
+  for (const delivery of ["sending", "unknown"]) assert.equal(read([reply(3, me, "Yes.", { delivery })]).status, "open", "not known to have arrived");
+  assert.equal(read([reply(3, me, "Yes.", { delivery: "accepted" })]).status, "approved");
+  assert.equal(read([reply(3, me, "Yes.", { delivery: "failed" }), reply(4, me, "No.", { delivery: "failed" })]).unsent.verdict, "rejected", "the newest one");
   const closed = read([reply(3, ann, "Yes"), reply(4, bot, "Reviewed by Ann, 29 Dec: yes. Done.")]);
   assert.match(closed.closed.text, /Done\./);
   assert.equal(read([reply(4, bot, "No longer needed: fixed, 29 Dec.")]).status, "withdrawn");
@@ -189,6 +194,19 @@ test("edits and deletions count from the author only", () => {
   assert.ok(read([change(5, 5, ann, post.id)]));
   const yes = reply(3, ann, "Yes");
   assert.equal(read([yes, change(6, 5, ann, yes.id)]).status, "open");
+});
+
+test("a post's pictures are listed with their words, and stay out of its text", () => {
+  const own = `https://x.example/media/${"ab".repeat(32)}.png`;
+  const last = "Reply yes or no in this thread.";
+  const at = (content, tags = []) => read([], { ...post, content, tags: [...post.tags, ...tags] });
+  const inline = at(ask.replace(last, `![The Tools page](${own})\n${last}`));
+  assert.deepEqual(inline.pictures, [{ url: own, alt: "The Tools page" }]);
+  assert.ok(!JSON.stringify(inline.rows).includes("media"));
+  assert.deepEqual(at(ask, [["imeta", `url ${own}`, "m image/png", "alt The Tools page"]]).pictures, [{ url: own, alt: "The Tools page" }]);
+  assert.deepEqual(at(`${ask}\n${own}`).pictures, [{ url: own, alt: "" }]);
+  assert.deepEqual(at(ask, [["imeta", `url ${own.replace("png", "mp4")}`, "m video/mp4"]]).pictures, []);
+  assert.deepEqual(at(`${ask}\n![x](http://x.example/a.png) ![y](javascript:alert(1))`).pictures, []);
 });
 
 test("apply registers one page, one side panel and one message card", () => {
