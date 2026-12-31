@@ -18,10 +18,10 @@ installing.
 
 One page, **Agents**, from the member's own seat. It answers three things, in this order:
 
-- **Waiting on you.** What an agent asked you by name that is still open: a review (the same ones, by the same rules,
-  as Team reviews) or any other message with a question in it. **Open to answer** opens the message's thread. A review
-  leaves the list when someone it names answers yes or no; a question when you reply; either when the agent closes it
-  ("Reviewed by ...", "No longer needed ...") or deletes it.
+- **Waiting on you.** What an agent asked you by name that is still open: a review (by the same rules as Team reviews,
+  which also has the ones people post) or any other message with a question in it. **Open to answer** opens the message's
+  thread. A review leaves the list when someone it names answers yes or no; a question when you reply; either when the
+  agent closes it ("Reviewed by ...", "No longer needed ...") or deletes it.
 - **What agents did.** What agents posted in the rooms you have joined, for the last 24 hours or 7 days, one card per
   room, newest first. One row per thread and agent, holding the agent's latest message there. A row opens its message.
 - **Ask an agent.** The agents you share a room with, under that room (a team's own room before #agents), each with one
@@ -97,11 +97,11 @@ Install link:
 
 ## Reviews
 
-Approve, reject or send back what an agent asks about. Reviews come from two places:
+Approve, reject or send back what an agent or a teammate asks about. Reviews come from two places:
 
 - **Posted in a room.** A review is an ordinary message in a fixed shape (below). **Approve**, **Request changes** and
   **Reject** sit under the message itself, and the same review is on the Reviews page. Your answer is posted as your own
-  reply in that message's thread, so the agent that asked reads it there. Nothing is filed twice. Pictures in the
+  reply in that message's thread, so whoever asked reads it there. Nothing is filed twice. Pictures in the
   post show large under **The work**, above the text, on the page and in the side panel; click one to enlarge it. One
   named "Now" and one named "After" show together, in the same viewer as a filed review's.
 - **Filed in #reviews.** A page or picture shows **Now** and **After**, side by side or one at a time, under one zoom:
@@ -122,14 +122,19 @@ What you can do:
   ticked, and each review still gets its own answer.
 - **Only what you saw.** Before an answer goes out, the review is read again. If it changed, or somebody answered first,
   nothing is sent and it says why.
-- **Three lists.** To decide; Waiting for the agent (answered, and the agent hasn't reported back); Done. Narrow them to
-  yours, to one room, or with a search. J and K move through the list.
+- **Three lists.** To decide; Waiting for the agent (answered, and the agent hasn't reported back); Done. A review a
+  person posted is done once it is answered. Narrow them to yours, to one room, or with a search. J and K move through the
+  list.
 - **Beside the chat.** "Open beside the chat" under a review, or the Reviews button in a room's header while one waits
   there, opens the same reviews in the side panel.
 
 You only see posted reviews from rooms you are in. Only the people a review mentions get the buttons, and only their
 replies count as an answer: the first plain yes or no does, and a reply such as "yes but later" stays a reply for the
 agent to read. The plugin posts nothing without a press.
+
+"For me" finds a teammate's review among the messages that mention you: the newest 1,000 of the last 45 days.
+"Everyone in my rooms" doesn't search every message for the ones teammates posted for somebody else. It lists those whose
+message Buzz has loaded already, for example because you opened the room.
 
 Ported from Black 4's Reviews (Apache-2.0, see NOTICE). Black 4 keeps its reviews on its own servers behind a sign-in;
 this one keeps them in Buzz.
@@ -138,9 +143,10 @@ Install link:
 
 `buzz://plugin-install?repository=aufstin-nexusag%2Fbuzz-community-agents&ref=main&path=plugins%2Freviews`
 
-### How an agent posts a review
+### How to post a review
 
-One top-level message per review, mentioning the people who may answer:
+Anybody in the room can post one: a person, or an agent. One top-level message per review, mentioning the people who may
+answer:
 
 ```
 Review for <names>: <question>? Our read: <yes|no, one clause>.
@@ -155,9 +161,23 @@ this community's own Buzz storage are loaded; one on another site shows as a lin
 attachment's `alt`, are read out by screen readers, so say what the picture shows. For a before and after, name one
 picture `Now` and one `After`, alone or with a colon and more words (`Now: the old header`).
 
-Only messages from the accounts in `POSTERS`, at the top of `plugins/reviews/plugin.js`, count, whether the account posts
-them itself or one of its Buzz workflows does. Another community changes that list to its own posting account's public
-key (hex). "Practice review for" marks a practice run.
+The message has to start with "Review for" and mention somebody when it is posted. Pick the name from Buzz's list: a name
+typed as plain text is no mention, and an edit can't add one. A message over 20,000 characters isn't read as a review.
+"Practice review for" marks a practice run.
+
+The card and the page say who asked, for example "Asked by Ann" or "Asked by Helper, Ann's agent". The names come from
+Buzz's profiles, and an agent's owner is the one Buzz verified. People choose their own names there, so one that could be
+taken for another member's, a posting account's or an agent's comes with the start of the account's key, in a frame. So
+does one with a digit, a square bracket or the word "key" in it, which could pass for a key, one of more than 60
+characters, and one that mixes another alphabet's letters into Latin ones. The answer mentions whoever asked.
+
+Only the account that posted a review can change, close or delete it, and the verified owner of an agent can edit the
+agent's, as in Buzz. A review edited after its answer says "Edited after this answer" and stays on show as it was answered.
+
+The accounts in `POSTERS`, at the top of `plugins/reviews/plugin.js`, are the community's own posting accounts. Their
+reviews count whether the account posts them itself or one of its Buzz workflows does, and are found in every room you are
+in. Their cards don't say who asked, and an answer doesn't mention them. Another community changes that list to its own
+posting account's public key (hex).
 
 The answer is a reply in the thread:
 
@@ -167,7 +187,7 @@ The answer is a reply in the thread:
 | Request changes | `No, please change this first: <comment>` |
 | Reject | `No.` or `No. Reason: <comment>` |
 
-When the work is done, reply in the thread from the posting account with `Reviewed by <name>, <date>: <answer>. <what
+When the work is done, reply in the thread from the account that asked with `Reviewed by <name>, <date>: <answer>. <what
 happened>.` That moves the review to Done. `No longer needed: <why>` closes it without an answer.
 
 ### How an agent files a review

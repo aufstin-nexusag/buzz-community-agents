@@ -8,8 +8,9 @@
 // neither. A review here is one of two things:
 //
 // - posted: a message in a room, in the shape parsePost reads, from an account
-//   in POSTERS. It is answered from the message or on the page, and the answer
-//   is the person's own reply in that message's thread. Until that reply has
+//   in POSTERS, or from anybody else in the room when it mentions somebody. It
+//   is answered from the message or on the page, and the answer is the
+//   person's own reply in that message's thread. Until that reply has
 //   arrived, the choice is also kept on this computer (localStorage).
 // - filed: one line and one JSON comment in the #reviews canvas, added by an
 //   agent with `buzz canvas set`. The decision is saved there, and also posted
@@ -191,10 +192,12 @@ const decide = (id, from, status, decision) => (items) => {
 
 // ---------- Data: reviews posted in a room (pure) ----------
 
-/** The accounts whose posts count as reviews, posted directly or by one of their own Buzz workflows. */
+/** Our own posting accounts, posting directly or by one of their own Buzz workflows. They may change and close each other's
+ * reviews. Everybody else may only change and close their own, and theirs say who asked. */
 const POSTERS = new Set(["eea93d5cbc9ec6be2a40d178f71c56823400d88d24db789fe562afed29af4af1"]);
 const REVIEW_TEXT = /^[\s*_#>]*(practice )?review for\b/i;
 const CHANGES = "No, please change this first:";
+const LONGEST = 20000; // A longer message from anybody else isn't read as a review.
 
 const tagsOf = (event, name) => (event.tags || []).filter((tag) => tag[0] === name);
 /** The root of the thread a message is in, or undefined for a top-level message. */
@@ -203,15 +206,79 @@ function rootOf(event) {
   const tag = e.find((one) => one[3] === "root") || e.find((one) => one[3] === "reply");
   return tag && HEX.test(tag[1]) ? tag[1] : undefined;
 }
-/** The posting account behind an event, or undefined. The community's relay signs a workflow's message and names its owner. */
+/** The account behind an event, or undefined. The community's relay signs a workflow's message and names its owner. In a message
+ * the relay didn't sign a workflow tag is only a claim, so such a message is nobody's. */
 function posterOf(event, relayAuthor) {
   if (POSTERS.has(event.pubkey)) return event.pubkey;
+  if (!relayAuthor) return undefined;
   const owners = tagsOf(event, "buzz:workflow-owner");
-  return relayAuthor && event.pubkey === relayAuthor && owners.length === 1 && POSTERS.has(owners[0][1]) ? owners[0][1] : undefined;
+  if (event.pubkey === relayAuthor) return owners.length === 1 && HEX.test(owners[0][1]) ? owners[0][1] : undefined;
+  return owners.length || tagsOf(event, "buzz:workflow").length ? undefined : event.pubkey;
 }
+/** Whether two accounts are the same one, or both are ours. */
+const sameSide = (a, b) => !!a && (a === b || (POSTERS.has(a) && POSTERS.has(b)));
+/** The people a message mentions. A workflow's post carries its owner in a "p" tag marked "owner": a label, not a mention. */
+const mentionedIn = (event) => [
+  ...new Set(tagsOf(event, "p").filter((tag) => tag[3] !== "owner").map((tag) => String(tag[1]).toLowerCase()).filter((key) => HEX.test(key))),
+];
 
-// An image's words may hold brackets and line breaks, but not a blank line, the next row or another image.
-const IMAGE_MARKUP = /!\[((?:[^\]\n!]|!(?!\[)|\n(?!\s*(?:\n|[-•*]\s|reply yes or no\b))|\](?!\(\s*<?[a-z][a-z0-9+.-]*:))*)\]\(\s*<?([^\s<>)]+)>?[^)\n]*\)/gi;
+// Tried at one place only, so none of them can look at the same text twice.
+const IMAGE_WORDS_END = /\n\s*(?:\n|[-•*]\s|reply yes or no\b)/iy;
+const IMAGE_ADDRESS = /\s*<?/y;
+const IMAGE_SCHEME = /[a-z][a-z0-9+.-]*:/iy;
+const matchAt = (pattern, text, index) => {
+  pattern.lastIndex = index;
+  return pattern.exec(text);
+};
+/** The images in a text, `![words](address)`, as { from, to, alt, url }. The words may hold brackets and line breaks, but not a
+ * blank line, the next row, another image or the start of a link; where several "](" could end them, the last one does. One
+ * pass over the text, however badly it is formed: anybody can post it, and a single pattern takes seconds on a cut-off one. */
+function imagesIn(text) {
+  const found = [];
+  let from = -1; // Where the image being read starts, or -1.
+  let end = null; // Its best end so far.
+  let done = 0; // Where the last image ended.
+  let bracket = -1, line = -1; // The first ")" and the first line break after the address being looked at.
+  const next = (mark, known, index) => {
+    if (known >= index) return known;
+    const at = text.indexOf(mark, index);
+    return at < 0 ? Infinity : at;
+  };
+  const close = () => {
+    if (from >= 0 && end) {
+      found.push({ from, to: end.to, alt: text.slice(from + 2, end.at), url: matchAt(/[^\s<>)]+/y, text, end.address)[0] });
+      done = end.to;
+    }
+    from = -1;
+    end = null;
+  };
+  for (const { 0: mark, index } of text.matchAll(/!\[|\]\(|\n/g)) {
+    if (mark === "![") {
+      close();
+      if (index >= done) from = index;
+    } else if (from < 0) continue;
+    else if (mark === "\n") {
+      if (matchAt(IMAGE_WORDS_END, text, index)) close();
+    } else {
+      matchAt(IMAGE_ADDRESS, text, index + 2);
+      const address = IMAGE_ADDRESS.lastIndex;
+      bracket = next(")", bracket, address);
+      line = next("\n", line, address);
+      if (bracket < line && /[^\s<>)]/.test(text[address])) end = { at: index, address, to: bracket + 1 };
+      if (matchAt(IMAGE_SCHEME, text, address)) close();
+    }
+  }
+  close();
+  return found;
+}
+function withoutImages(text) {
+  let kept = "", at = 0;
+  for (const { from, to } of imagesIn(text)) {
+    kept += text.slice(at, from);
+    at = to;
+  }
+  return kept + text.slice(at);
+}
 const IMAGE_FILE = /\/media\/[0-9a-f]{64}\.(?:png|jpe?g|gif|webp|avif)$/i;
 /** The pictures a post carries: its attachment tags, images in its text, and plain links to a picture in Buzz's own
  * storage. Only addresses are read here. mediaSrc decides which of them may load. */
@@ -227,7 +294,7 @@ function picturesOf(text, tags) {
     const field = (name) => (tag.slice(1).find((one) => String(one).startsWith(`${name} `)) || "").slice(name.length + 1);
     if (field("m") ? field("m").startsWith("image/") : IMAGE_FILE.test(field("url"))) add(field("url"), field("alt"));
   }
-  for (const [, alt, url] of String(text).matchAll(IMAGE_MARKUP)) add(url, alt);
+  for (const { alt, url } of imagesIn(String(text))) add(url, alt);
   for (const [url] of String(text).matchAll(/https:\/\/[^\s<>()"]+/g)) if (IMAGE_FILE.test(url)) add(url);
   return [...found].slice(0, 6).map(([url, alt]) => ({ url, alt }));
 }
@@ -244,9 +311,7 @@ function pairOf(pictures) {
  *   Reply yes or no in this thread.
  * A picture in the text is left out here (picturesOf). */
 function parsePost(text) {
-  const lines = String(text ?? "")
-    .replace(/\r/g, "")
-    .replace(IMAGE_MARKUP, "")
+  const lines = withoutImages(String(text ?? "").replace(/\r/g, ""))
     .replace(/\*+/g, "")
     .split("\n")
     .map((line) => line.replace(/^[\s_#>]+/, "").trim())
@@ -283,51 +348,62 @@ function readAnswer(text) {
   if (/^(yes|yep|yeah|y)$/.test(word)) return { verdict: "approved" };
   return /^(no|nope|n)$/.test(word) ? { verdict: "rejected" } : null;
 }
-/** The posting account's last word: "Reviewed by <name>, <date>: ..." or "No longer needed: ...". */
+/** The last word of whoever posted the review: "Reviewed by <name>, <date>: ..." or "No longer needed: ...". */
 function closingOf(text) {
   const said = String(text ?? "").replace(/\*+/g, "").replace(/^[\s_#>]+/, "").trim();
   if (/^reviewed by\b/i.test(said)) return { text: said };
   return /^no longer needed\b/i.test(said) ? { text: said, withdrawn: true } : null;
 }
 
-/** Whether `event` is a posted review: from our account, top level, in one room, in the review shape. */
-const isPost = (event, relayAuthor) =>
-  !!event && event.kind === 9 && !!posterOf(event, relayAuthor) && !rootOf(event) && tagsOf(event, "h").length === 1 && REVIEW_TEXT.test(event.content);
+/** Whether `event` is a posted review: top level, in one room, in the review shape, and from our account. Anybody else's has to
+ * mention somebody too, may name no other message in an "e" tag, however malformed, and may not be a quote. */
+function isPost(event, relayAuthor) {
+  if (!event || event.kind !== 9 || !REVIEW_TEXT.test(event.content) || rootOf(event) || tagsOf(event, "h").length !== 1) return false;
+  const by = posterOf(event, relayAuthor);
+  if (!by || POSTERS.has(by)) return !!by;
+  return mentionedIn(event).length > 0 && !tagsOf(event, "e").length && event.content.length <= LONGEST && !/^\s*>/.test(event.content);
+}
 
 /** Where a posted review stands, or null when it was deleted or is no review any more. `about(id)` gives the events that
- * name an event. Only a reply by someone the review mentions can answer it. */
-function readPosted(event, about, relayAuthor) {
+ * name an event, and `ownerOf(key)` the owner Buzz verified for an agent. Only a reply by someone the review mentions can
+ * answer it. */
+function readPosted(event, about, relayAuthor, ownerOf) {
   const oldest = (a, b) => a.created_at - b.created_at || b.id.localeCompare(a.id);
-  const ours = (one) => !!posterOf(one, relayAuthor);
-  const mayChange = (change, target) => change.pubkey === target.pubkey || (POSTERS.has(change.pubkey) && ours(target));
+  const by = posterOf(event, relayAuthor);
+  const ours = POSTERS.has(by);
+  const mayChange = (change, target) => change.pubkey === target.pubkey || sameSide(change.pubkey, posterOf(target, relayAuthor));
+  // Buzz shows the edits that an agent's verified owner makes to its messages, so they count here. Never for our own accounts.
+  const owner = (!ours && event.pubkey === by && ownerOf && ownerOf(by)) || "";
+  const byOwner = (change, target) => target === event && !!owner && change.pubkey === owner && tagsOf(change, "h").some((tag) => tag[1] === tagsOf(event, "h")[0][1]);
   /** An event's last edits by its author, newest first, or null once deleted. Buzz folds edits and deletions the same way. */
   const editsOf = (target) => {
     const changes = about(target.id);
     const gone = (c) =>
       ((c.kind === 5 || c.kind === 9005) && mayChange(c, target)) || (c.kind === 5 && tagsOf(c, "k").some((tag) => tag[1] === "9"));
     if (changes.some(gone)) return null;
-    return changes.filter((c) => c.kind === 40003 && mayChange(c, target)).sort(oldest).reverse();
+    return changes.filter((c) => c.kind === 40003 && (mayChange(c, target) || byOwner(c, target))).sort(oldest).reverse();
   };
   const textNow = (target) => {
     const edits = editsOf(target);
     return edits && String((edits[0] || target).content);
   };
-  const edits = editsOf(event);
+  let edits = editsOf(event);
   if (!edits) return null;
-  const text = textNow(event);
+  let text = textNow(event);
   let closed = closingOf(text);
-  const parts = parsePost(text) || (closed && parsePost(event.content));
+  const parse = (words) => (ours || words.length <= LONGEST ? parsePost(words) : null);
+  let parts = parse(text) || (closed && parse(event.content));
   if (!parts) return null;
-  // A workflow's post carries its owner in a "p" tag marked "owner": a label, not a mention.
-  const named = tagsOf(event, "p").filter((tag) => tag[3] !== "owner").map((tag) => String(tag[1]).toLowerCase());
-  const people = [...new Set(named.filter((key) => HEX.test(key)))];
+  const editedAt = edits.length ? edits[0].created_at : 0;
+  const people = mentionedIn(event);
   let answer = null;
+  let answeredAt = 0; // When the answer got its present words.
   let remark = null;
   let unsent = null;
   for (const reply of about(event.id).filter((e) => e.kind === 9 && rootOf(e) === event.id).sort(oldest)) {
     const said = textNow(reply);
     if (said === null) continue;
-    const closing = ours(reply) ? closingOf(said) : null;
+    const closing = sameSide(posterOf(reply, relayAuthor), by) ? closingOf(said) : null;
     if (closing) closed = closing;
     else if (people.includes(reply.pubkey)) {
       const read = readAnswer(said);
@@ -335,19 +411,33 @@ function readPosted(event, about, relayAuthor) {
       if (["sending", "unknown", "failed"].includes(reply.delivery)) unsent = read ? { ...read, by: reply.pubkey, at: reply.created_at, id: reply.id, state: reply.delivery } : unsent;
       else if (!read) remark = remark || { by: reply.pubkey };
       // The first plain answer is the one that counts.
-      else if (!answer) answer = { ...read, by: reply.pubkey, at: reply.created_at, id: reply.id };
+      else if (!answer) {
+        answer = { ...read, by: reply.pubkey, at: reply.created_at, id: reply.id };
+        answeredAt = (editsOf(reply)[0] || reply).created_at;
+      }
     }
+  }
+  // Somebody else's review that was edited once it was answered stays on show as it was answered.
+  const late = !ours && !!answer && editedAt >= answeredAt;
+  const closedByEdit = !!closingOf(text);
+  if (late) {
+    const before = edits.filter((edit) => edit.created_at < answeredAt);
+    const then = String((before[0] || event).content);
+    const answered = parse(then);
+    if (answered) [parts, text, edits] = [answered, then, before];
   }
   return {
     ...parts,
     id: event.id,
     channelId: tagsOf(event, "h")[0][1],
     at: event.created_at,
-    by: posterOf(event, relayAuthor),
+    by,
+    ...(event.pubkey === by || ours ? {} : { workflow: true }),
+    ...(late && !closedByEdit ? { editedAfter: true } : {}),
     text,
     // An edit brings its own attachments; one without any keeps the post's.
     pictures: picturesOf(text, (edits.find((edit) => tagsOf(edit, "imeta").length) || event).tags || []),
-    editedAt: edits.length ? edits[0].created_at : 0,
+    editedAt,
     people,
     status: closed && closed.withdrawn ? "withdrawn" : answer ? answer.verdict : closed ? "answered" : "open",
     answer,
@@ -539,6 +629,7 @@ export function apply(ctx) {
       border: "1px solid var(--border-prominent)",
       borderRadius: "var(--radius-container, 12px)",
     },
+    mark: { border: "1px solid var(--border-prominent)", borderRadius: "var(--radius-control, 10px)", padding: "0 6px", fontSize: "0.75rem" },
     linkButton: { font: "inherit", background: "none", border: 0, padding: 0, color: "var(--text-link)", textDecoration: "underline", cursor: "pointer" },
   };
 
@@ -722,6 +813,7 @@ export function apply(ctx) {
   const MINE_DAYS = 45, ROOM_DAYS = 14, PAGE = 500, MAX_PAGES = 8;
   const FOLLOWED = 150; // Reviews whose answers are followed as they come in; answers to older ones are read once.
   const MINE = 200, LATE_MS = 15000;
+  const ANYONE_PAGES = 2; // How far back everybody's messages to the viewer are read, in pages, when there are more than MINE.
   // Seconds after which Buzz won't resend a message, and after which the relay refuses it as too old (15 minutes, with room
   // for a wrong clock). Until then an unconfirmed answer can still arrive, so no different one is taken.
   const RESEND = 14 * 60, GONE = 20 * 60;
@@ -763,7 +855,7 @@ export function apply(ctx) {
     posted.items = [...live.posts.values()]
       .flatMap((event) => {
         const channel = roomOf(live.session, live.viewer, tagsOf(event, "h")[0][1]);
-        const item = channel && readPosted(event, about, live.relayAuthor);
+        const item = channel && readPosted(event, about, live.relayAuthor, ownerOf);
         if (!item) return [];
         let { unsent } = item;
         const note = live.notes[event.id];
@@ -897,17 +989,33 @@ export function apply(ctx) {
     tellPosted();
   }
   const learn = (live, events) => {
-    if (posted.live !== live || !takeEvents(live, events)) return;
+    // Of everybody else's messages only the reviews are kept.
+    const kept = (events || []).filter((event) => event && (live.authors.includes(event.pubkey) || isPost(event, live.relayAuthor)));
+    if (posted.live !== live || !takeEvents(live, kept)) return;
     tellPosted();
     follow(live);
-    const people = [...new Set([...live.posts.values()].flatMap((event) => tagsOf(event, "p").map((tag) => tag[1])))].slice(0, 100);
+    const posts = [...live.posts.values()];
+    const people = [...new Set([...posts.flatMap((event) => tagsOf(event, "p").map((tag) => tag[1])), ...posts.map((event) => posterOf(event, live.relayAuthor))])].slice(0, 100);
     if (live.session.profiles && live.session.profiles.ensure) void Promise.resolve(live.session.profiles.ensure(people)).catch(() => {});
+    loadNames(live);
   };
+  /** Loads, once each, the profiles that tell who posted somebody else's review: an agent's verified owner, and those the
+   * poster's name is compared with, which are our own accounts' and those of the people in the room. */
+  function loadNames(live) {
+    const { profiles } = live.session;
+    const theirs = posted.items.filter((item) => !POSTERS.has(item.by));
+    if (!theirs.length || !profiles || !profiles.ensure) return;
+    const rooms = [...new Set(theirs.map((item) => item.channel))];
+    const keys = [...theirs.map((item) => ownerOf(item.by)), ...POSTERS, ...rooms.flatMap((room) => (room.members || []).slice(0, 200))];
+    const wanted = [...new Set(keys)].filter((key) => key && !live.named.has(key)).slice(0, 500);
+    for (const key of wanted) live.named.add(key);
+    if (wanted.length) void Promise.resolve(profiles.ensure(wanted, "background")).catch(() => {});
+  }
 
   function closePosted() {
     const live = posted.live;
     if (!live) return changed();
-    posted.held = { scope: live.scope, count: waitingCount() };
+    posted.held = { scope: live.scope, count: waitingCount(), ids: new Set(live.posts.keys()) };
     posted.live = null;
     // The open screen reads the canvas of the community that opens next.
     Object.assign(filed, { key: "", canvas: null, home: null, parsed: null, error: "", turn: filed.turn + 1 });
@@ -936,36 +1044,50 @@ export function apply(ctx) {
       checked: new Set(), unread: new Set(), answering: new Set(), rested: new Set(),
       // Ids of the viewer's own replies: seen in the thread; sending for too long; looked for; not found.
       confirmed: new Set(), late: new Set(), looked: new Set(), missing: new Set(),
+      // Other people's messages read as signed; profiles asked for; the posters' verified owners; answered without a mention.
+      read: new Set(), named: new Set(), owners: "", untold: new Set(),
     };
     posted.live = live;
     const authors = [...new Set([...POSTERS, ...(live.relayAuthor ? [live.relayAuthor] : [])])];
     live.authors = authors;
     if (session.channels && session.channels.subscribeList) live.offs.push(session.channels.subscribeList(tellPosted));
-    if (session.profiles && session.profiles.subscribe) live.offs.push(session.profiles.subscribe(changed));
+    if (session.profiles && session.profiles.subscribe)
+      live.offs.push(session.profiles.subscribe(() => {
+        loadNames(live);
+        const owners = [...live.posts.values()].map((event) => ownerOf(event.pubkey)).join();
+        if (owners === live.owners) return changed();
+        live.owners = owners;
+        tellPosted();
+      }));
     if (session.outbox && session.outbox.subscribe) live.offs.push(session.outbox.subscribe(() => posted.live === live && follow(live)));
     live.fresh = openView(
       live,
       [
         { kinds: [9], authors, "#p": [viewer], since: nowSeconds() - MINE_DAYS * 86400, limit: MINE },
         { kinds: [9], authors, since: nowSeconds() - 3600, limit: 100 },
+        // Anybody's messages that mention the viewer, as Buzz's own inbox reads them: a teammate's review is among these.
+        { kinds: [9], "#p": [viewer], since: nowSeconds() - MINE_DAYS * 86400, limit: MINE },
       ],
       (events) => learn(live, events),
     );
     if (live.fresh) {
       live.fresh.read();
       const { events } = live.fresh;
-      void live.fresh.refresh().then(() => {
-        // More messages mention the viewer than one read holds: read the older ones too.
-        if (posted.live === live && events().length >= MINE) return readBack(live, { authors, "#p": [viewer] }, nowSeconds() - MINE_DAYS * 86400);
+      void live.fresh.refresh().then(async () => {
+        // More messages mention the viewer than one read holds: read the older ones too, everybody's not as far back as ours.
+        const since = nowSeconds() - MINE_DAYS * 86400;
+        const full = (match) => posted.live === live && events().filter(match).length >= MINE;
+        if (full((event) => authors.includes(event.pubkey))) await readBack(live, { authors, "#p": [viewer] }, since);
+        if (full((event) => tagsOf(event, "p").some((tag) => tag[1] === viewer))) await readBack(live, { "#p": [viewer] }, since, ANYONE_PAGES);
       }).catch(() => {});
     }
     tellPosted();
   }
-  /** Reads the posting account's messages page by page, back to `since`, and returns how far it got. */
-  async function readBack(live, filter, since) {
+  /** Reads the messages `filter` finds page by page, back to `since`, and returns how far it got. */
+  async function readBack(live, filter, since, pages = MAX_PAGES) {
     const seen = new Set();
     let until;
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let page = 0; page < pages; page++) {
       const batch = await live.session.readRemote([{ kinds: [9], ...filter, since, limit: PAGE, ...(until ? { until } : {}) }]);
       if (posted.live !== live) return since;
       const before = seen.size;
@@ -985,6 +1107,11 @@ export function apply(ctx) {
     try {
       const rooms = (live.session.channels.list().channels || []).filter((channel) => joined(channel, live.viewer)).map((channel) => channel.id);
       const since = nowSeconds() - ROOM_DAYS * 86400;
+      // Finding everybody else's would mean reading every message in every room, so only what Buzz holds already is looked
+      // through. A view that is never refreshed asks the relay for nothing.
+      const held = rooms.length ? openView(live, [{ kinds: [9], "#h": rooms, since, limit: PAGE }], () => {}) : null;
+      if (held) learn(live, held.events());
+      dropView(held);
       live.rooms = { status: "ready", since: rooms.length ? await readBack(live, { authors: live.authors, "#h": rooms }, since) : since };
     } catch (reason) {
       live.rooms = { status: "error", error: messageOf(reason) };
@@ -994,10 +1121,22 @@ export function apply(ctx) {
   /** A review the viewer sees in a chat, so its card works without waiting for the page's own reads. */
   function noteMessage(message) {
     const live = posted.live;
+    if (!live || live.posts.has(message.id)) return;
     const event = eventOf(message);
-    if (live && event && !live.posts.has(event.id)) learn(live, [event]);
+    if (event) return learn(live, [event]);
+    if (live.read.has(message.id)) return;
+    live.read.add(message.id);
+    // Buzz's folded message doesn't show a false claim to a workflow, so somebody else's is read once as it was signed.
+    const again = () => live.read.delete(message.id);
+    void live.session.readRemote([{ kinds: [9], ids: [message.id], limit: 1 }], { signal: AbortSignal.timeout(15000) }).then((events) => (events.length ? learn(live, events) : again()), again);
   }
-  /** Buzz's folded message as the event isPost reads: `workflowOwnerId` is Buzz's own check of the relay's signature. */
+  /** Whether a message in a chat may be a review: our own, or somebody else's that has arrived, is top level, has a review's
+   * parts and mentions somebody. */
+  const mayBeReview = (message) =>
+    !!eventOf(message) ||
+    (!message.threadRootId && !message.replyParentId && !!(message.mentions || []).length && !["sending", "unknown", "failed"].includes(message.delivery) && message.content.length <= LONGEST && !!parsePost(message.sourceContent || message.content));
+  /** Buzz's folded message from our own account as the event isPost reads: `workflowOwnerId` is Buzz's own check of the
+   * relay's signature. */
   function eventOf(message) {
     const author = POSTERS.has(message.workflowOwnerId) ? message.workflowOwnerId : message.signerId ? "" : message.authorId;
     if (message.threadRootId || message.replyParentId || !POSTERS.has(author)) return null;
@@ -1007,12 +1146,71 @@ export function apply(ctx) {
     return { id: message.id, kind: 9, pubkey: author, created_at: message.createdAt, content: message.sourceContent || message.content, tags: [["h", message.channelId], ...mentions.map((key) => ["p", key]), ...files], fromMessage: true };
   }
 
-  const nameOf = (pubkey) => {
+  const profileOf = (pubkey) => {
     const live = posted.live;
-    if (live && pubkey === live.viewer) return "you";
-    const profile = live && live.session.profiles && live.session.profiles.snapshot ? live.session.profiles.snapshot().get(pubkey) : null;
-    return (profile && profile.name) || `${String(pubkey).slice(0, 8)}…`;
+    return (live && live.session.profiles && live.session.profiles.snapshot && live.session.profiles.snapshot().get(pubkey)) || {};
   };
+  const realName = (pubkey) => profileOf(pubkey).name || `${String(pubkey).slice(0, 8)}…`;
+  const nameOf = (pubkey) => (posted.live && pubkey === posted.live.viewer ? "you" : realName(pubkey));
+  /** The owner Buzz itself verified for an agent, or "". An owner that a profile only names is not used. */
+  const ownerOf = (pubkey) => {
+    const profiles = posted.live && posted.live.session.profiles;
+    return (profiles && profiles.owner && profiles.owner(pubkey)) || "";
+  };
+  // A name is whatever its owner typed. Two are taken for the same whatever their case, spaces, accents, signs, a key in
+  // brackets at the end, and 1 for l or 0 for o.
+  const TURNS = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]/gu; // Signs that turn or break the line, or show nothing. No name shows them.
+  const plainName = (name) => String(name).replace(TURNS, "").slice(0, 200).normalize("NFKD").toLowerCase().replace(/\([0-9a-f]{4,}\.*\)?\s*$/, "").replace(/[^\p{L}\p{N}]+/gu, "").replace(/[1i]/g, "l").replace(/0/g, "o");
+  const OURS = ["you", "your", "theagent", "anagent"].map(plainName); // What this page calls the reader and an agent.
+  const names = { of: null, count: new Map() }; // How many known accounts have each name.
+  /** Whether a name alone could be taken for somebody else, for one of our own words, or for a line about an agent. */
+  function unclear(pubkey) {
+    const { name } = profileOf(pubkey);
+    if (!name) return false;
+    const known = posted.live.session.profiles.snapshot();
+    if (names.of !== known) {
+      Object.assign(names, { of: known, count: new Map() });
+      for (const profile of known.values()) if (profile.name) names.count.set(plainName(profile.name), (names.count.get(plainName(profile.name)) || 0) + 1);
+    }
+    const plain = plainName(name);
+    if (!plain || names.count.get(plain) > 1 || OURS.includes(plain)) return true;
+    // A name too long to show whole, or one with other letters among its a to z, such as a Greek o.
+    const bare = name.replace(TURNS, "");
+    if (bare.length > 60 || (/\p{Script=Latin}/u.test(name) && /[^\P{L}a-z\u00df\u00e6\u00f0\u00f8\u00fe\u0111\u0142\u0153]/u.test(bare.normalize("NFKD").toLowerCase()))) return true;
+    // Nor may a name look as if it showed a key. A key can't be typed without a digit or seven letters from a to f, and
+    // square brackets or the word "key" would announce one.
+    if (/[\p{N}\[\]]|[a-f]{7}|(?:^|\P{L})k\P{L}*e\P{L}*y(?!\p{L})/u.test(shortName(pubkey).normalize("NFKD").toLowerCase())) return true;
+    return /agent|workflow/.test(plain) && !ownerOf(pubkey);
+  }
+  const keyOf = (pubkey) => pubkey.slice(0, 8);
+  /** A name without signs that turn or break the line around it, and not too long for one. */
+  const shortName = (pubkey) => {
+    const name = realName(pubkey).replace(TURNS, "");
+    return name.length > 60 ? `${name.slice(0, 59)}…` : name;
+  };
+  const clearName = (pubkey) => `${shortName(pubkey)}${unclear(pubkey) ? ` (${keyOf(pubkey)})` : ""}`;
+  /** "Asked by ..." for a review that isn't from our own accounts, or null. Every name is Buzz's own, never one from the text.
+   * What this page says about the account is in a frame, which a name can't draw. */
+  function askedBy(item) {
+    if (POSTERS.has(item.by)) return null;
+    const { viewer } = posted.live;
+    const mark = (text, title) => h("span", { style: styles.mark, title }, text);
+    const me = item.by === viewer;
+    const owner = ownerOf(item.by);
+    const agent = owner ? `${owner === viewer ? "your" : `${clearName(owner)}'s`} agent` : profileOf(item.by).isAgent ? "an agent" : "";
+    const parts = ["Asked by ", me ? (item.workflow ? "your" : "you") : h("bdi", null, shortName(item.by))];
+    if (item.workflow) parts.push(me ? " " : "'s ", mark("workflow"));
+    else if (agent) parts.push(", ", mark(agent));
+    if (!me && unclear(item.by)) parts.push(", ", mark(`key ${keyOf(item.by)}`, "The start of this account's key, because its name could be taken for somebody else's."));
+    return h("span", null, ...parts);
+  }
+  /** Who a review is for: our own accounts' words, or for anybody else's the people it mentions, by Buzz's names. */
+  const whoFor = (item) => (POSTERS.has(item.by) ? item.who : item.people.slice(0, 10).map(nameOf).join(", "));
+  /** Whether a person asked, not an agent. A person doesn't report back in the thread, so theirs is done once answered. */
+  const byPerson = (entry) => entry.source === "posted" && !POSTERS.has(entry.item.by) && !ownerOf(entry.item.by) && !profileOf(entry.item.by).isAgent;
+  const asker = (entry) => (byPerson(entry) ? clearName(entry.item.by) : "the agent");
+  /** Who an answer mentions, so they notice: whoever asked, unless they left the room. Our own accounts read the thread. */
+  const toldOf = (item) => (POSTERS.has(item.by) || item.by === posted.live.viewer || (item.channel.members && !item.channel.members.includes(item.by)) ? [] : [item.by]);
   const sameSession = (session) => {
     if (!posted.live || posted.live.session !== session) throw new Error("Buzz reconnected or switched community, so nothing was sent. Decide it again.");
   };
@@ -1132,6 +1330,10 @@ export function apply(ctx) {
   async function sendAnswer(item, verdict, comment, session, instead) {
     sameSession(session);
     const live = posted.live;
+    // Buzz refuses a mention in a room whose members it hasn't read, so they are read first.
+    const { channelWrites } = session;
+    if (toldOf(item).length && !item.channel.members && channelWrites && channelWrites.refreshMembership)
+      await Promise.race([channelWrites.refreshMembership(item.channelId).catch(() => {}), sleep(5000)]);
     const events = await session.readRemote(
       [
         { kinds: [9], ids: [item.id], limit: 1 },
@@ -1162,7 +1364,17 @@ export function apply(ctx) {
     }
     const content = answerText(verdict, comment);
     live.answering.add(now.id);
-    const id = session.messages.reply(now.channelId, now.id, content);
+    // The mention is a tag only: the words stay a plain yes or no, which is what counts as an answer.
+    const told = toldOf(now);
+    let id;
+    try {
+      id = session.messages.reply(now.channelId, now.id, content, told);
+    } catch (reason) {
+      // Still no member list: the answer goes out without the mention, and the review says so.
+      if (!told.length || now.channel.members) throw reason;
+      id = session.messages.reply(now.channelId, now.id, content);
+      live.untold.add(now.id);
+    }
     const note = live.notes[now.id];
     if (note) keep(live.scope, now.id, { ...note, sent: id });
     // Shown as sending at once, so there is no moment in which it could be pressed again.
@@ -1321,7 +1533,7 @@ export function apply(ctx) {
   }
   /** Which list an entry is in: to decide, answered with the agent still to report back, or done. */
   const laneOf = (entry) =>
-    entry.status === "open" ? "open" : entry.source === "posted" && entry.item.answer && !entry.item.closed ? "follow" : "done";
+    entry.status === "open" ? "open" : entry.source === "posted" && entry.item.answer && !entry.item.closed && !byPerson(entry) ? "follow" : "done";
   /** `instead`: the viewer's own reply that failed and that this one replaces. */
   function startDecision(entries, verdict, comment, instead) {
     const live = posted.live;
@@ -1371,9 +1583,11 @@ export function apply(ctx) {
     const { item } = entry;
     const answer = entry.source === "posted" ? item.answer : entry.status === "open" ? null : item.decision;
     if (!answer) return entry.source === "posted" && item.closed ? item.closed.text : LABEL[entry.status];
-    const line = `${LABEL[entry.status]} by ${nameOf(answer.by)} ${relativeTime(answer.at)}${answer.comment ? `: "${answer.comment}"` : "."}`;
+    let line = `${LABEL[entry.status]} by ${nameOf(answer.by)} ${relativeTime(answer.at)}${answer.comment ? `: "${answer.comment}"` : "."}`;
     if (entry.source !== "posted") return line;
-    return item.closed ? `${line}\n${item.closed.text}` : `${line} Waiting for the agent to report back in the thread.`;
+    if (item.editedAfter) line += ` Edited after this answer. What was answered: "${item.question}"`;
+    if (posted.live.untold.has(item.id)) line += ` Buzz has no member list for this room, so ${clearName(item.by)} wasn't mentioned.`;
+    return item.closed ? `${line}\n${item.closed.text}` : byPerson(entry) ? line : `${line} Waiting for the agent to report back in the thread.`;
   }
 
   /** `roomy`: the comment box is open from the start (page and panel); in a message it opens when it is needed. */
@@ -1454,13 +1668,13 @@ export function apply(ctx) {
         setError("");
         return setAsking(verdict);
       }
-      if (verdict === "changes" && !said) return setError("Say what to change, so the agent knows.");
+      if (verdict === "changes" && !said) return setError(`Say what to change, so ${asker(entry)} knows.`);
       startDecision([entry], verdict, said);
     };
     const told = isPosted ? null : threadRoom(item);
     const where =
       entry.source === "posted"
-        ? `Posts your answer as your own reply in this review's thread, after ${UNDO_MS / 1000} seconds to undo.`
+        ? `Posts your answer as your own reply in this review's thread, ${toldOf(item).map((key) => `with a mention of ${clearName(key)}, `).join("")}after ${UNDO_MS / 1000} seconds to undo.`
         : told
           ? `Saved in ${roomName(filed.home)}, and posted as your own reply in the agent's thread in ${roomName(told)}.`
           : `Saved in ${roomName(filed.home)}. The agent reads it on its next run.`;
@@ -1471,8 +1685,8 @@ export function apply(ctx) {
       item.unread ? note("Earlier answers didn't load. The thread is read again before yours is posted.", thread) : null,
       roomy || asking || comment
         ? h("textarea", {
-            "aria-label": "Comment for the agent",
-            placeholder: asking === "rejected" ? "Why not? Optional; press Reject again to send" : asking === "changes" ? "What should change?" : "Comment for the agent (needed to request changes)",
+            "aria-label": `Comment for ${asker(entry)}`,
+            placeholder: asking === "rejected" ? "Why not? Optional; press Reject again to send" : asking === "changes" ? "What should change?" : `Comment for ${asker(entry)} (needed to request changes)`,
             value: comment,
             maxLength: 1600,
             onChange: (event) => setComment(event.target.value),
@@ -1501,10 +1715,10 @@ export function apply(ctx) {
     void ctx.navigation.open({ version: 1, kind: "page", pluginId: PLUGIN_ID, pageId: "reviews", route: { version: 1, params: { review: key } } });
   }
 
-  /** No hooks and no subscription for a message that isn't one of our reviews. */
+  /** No hooks and no subscription for a message that can't be a review. */
   function MessageCard(props) {
     const { message } = props;
-    if (!message || typeof message.content !== "string" || !REVIEW_TEXT.test(message.content) || !eventOf(message)) return null;
+    if (!message || typeof message.content !== "string" || !REVIEW_TEXT.test(message.content) || !mayBeReview(message)) return null;
     return h(ReviewCard, props);
   }
   function ReviewCard({ message, canOpen, open }) {
@@ -1513,7 +1727,10 @@ export function apply(ctx) {
     const entry = entriesNow().find((one) => one.key === message.id);
     if (!posted.live) {
       // Only to the person who made it: another one may be connecting.
-      const note = posted.held && ctx.relay.snapshot().scope === posted.held.scope && readNotes(posted.held.scope)[message.id];
+      const held = posted.held && ctx.relay.snapshot().scope === posted.held.scope ? posted.held : null;
+      // Somebody else's message is known to be a review once it has been read.
+      if (!eventOf(message) && !(held && held.ids.has(message.id))) return null;
+      const note = held && readNotes(held.scope)[message.id];
       return h("p", { role: "status", style: styles.muted }, note && !note.sent ? `Not connected. Your answer (${choiceOf(note)}) hasn't been sent.` : "Not connected. You can answer this review once Buzz is back online.");
     }
     if (!entry) return null;
@@ -1521,6 +1738,7 @@ export function apply(ctx) {
     return h(
       "div",
       { role: "group", "aria-label": `Review: ${entry.title}`, style: styles.card },
+      POSTERS.has(entry.item.by) ? null : h("p", { style: styles.faint }, askedBy(entry.item)),
       entry.status === "open"
         ? h(Decide, { entry, roomy: false })
         : h("p", { role: "status", style: { ...styles.muted, whiteSpace: "pre-wrap" } }, answerLine(entry).split("\n")[0]),
@@ -1806,7 +2024,7 @@ export function apply(ctx) {
       home && filed.parsed && readOnlyChannel(home) ? h("p", { key: "ro", role: "status", style: styles.muted }, `You can read the reviews filed in ${homeName} but not decide them.`) : null,
       everyone && live && live.rooms.status === "loading" ? h("p", { key: "rooms", role: "status", style: styles.muted }, "Reading your rooms...") : null,
       everyone && live && live.rooms.status === "error" ? h("p", { key: "roomsbad", role: "alert", style: styles.danger }, `Older reviews in your rooms didn't load: ${live.rooms.error}`) : null,
-      everyone && live && live.rooms.status === "ready" ? h("p", { key: "since", style: styles.faint }, `Other people's reviews since ${new Date(live.rooms.since * 1000).toLocaleDateString()}.`) : null,
+      everyone && live && live.rooms.status === "ready" ? h("p", { key: "since", style: styles.faint }, `Other people's reviews since ${new Date(live.rooms.since * 1000).toLocaleDateString()}. One that a teammate posted for somebody else is listed once Buzz has loaded its message.`) : null,
       ...batches.map((batch, index) => {
         const keys = [...pending].filter(([, one]) => one.batch === batch && one.phase === "undo").map(([key]) => key);
         return h(
@@ -1845,7 +2063,10 @@ export function apply(ctx) {
               ? h("textarea", { "aria-label": "Reason for rejecting them", placeholder: "One reason for all of them. Optional; press Reject again to send", value: refusing, maxLength: 1600, onChange: (event) => setRefusing(event.target.value), style: styles.textarea })
               : null,
             chosen.length
-              ? h("ul", { style: { ...styles.faint, paddingInlineStart: "1.25rem" }, "aria-label": "What approving does" }, ...chosen.map((entry) => h("li", { key: entry.key }, entry.ask ? `${entry.title} If yes: ${entry.ask}` : entry.title)))
+              ? h("ul", { style: { ...styles.faint, paddingInlineStart: "1.25rem" }, "aria-label": "What approving does" }, ...chosen.map((entry) => {
+                  const asked = entry.source === "posted" ? askedBy(entry.item) : null;
+                  return h("li", { key: entry.key }, asked, asked ? ": " : null, entry.ask ? `${entry.title} If yes: ${entry.ask}` : entry.title);
+                }))
               : null,
           )
         : null;
@@ -1853,7 +2074,7 @@ export function apply(ctx) {
     const row = (entry) => {
       const wait = busy(entry.key) && waitOf(entry.key);
       const state = wait ? `${DOING[wait.verdict]}...` : trouble(entry) ? trouble(entry) : entry.item.unsent ? "Sending..." : entry.status !== "open" ? LABEL[entry.status] : relativeTime(entry.at);
-      const kind = entry.source === "filed" ? [entry.item.kind === "media" ? "Media" : "Page", entry.item.by] : [entry.item.practice ? "Practice" : "", entry.mine ? "" : `for ${entry.item.who}`];
+      const kind = entry.source === "filed" ? [entry.item.kind === "media" ? "Media" : "Page", entry.item.by] : [entry.item.practice ? "Practice" : "", entry.mine ? "" : `for ${whoFor(entry.item)}`];
       return h(
         "li",
         { key: entry.key, style: { display: "flex", alignItems: "flex-start", gap: "var(--space-2, 8px)" } },
@@ -1986,13 +2207,13 @@ export function apply(ctx) {
     const isFiled = entry.source === "filed";
     const about = isFiled
       ? [item.kind === "media" ? "Media" : "Page", item.by ? `from ${item.by}` : "", relativeTime(item.createdAt)]
-      : [item.practice ? "Practice" : "", entry.room, `for ${item.who}`, `from ${nameOf(item.by)}`, relativeTime(item.at)];
+      : [item.practice ? "Practice" : "", entry.room, `for ${whoFor(item)}`, askedBy(item) || `from ${nameOf(item.by)}`, relativeTime(item.at)];
     const thread = isFiled ? item.thread : { channel: item.channelId, id: item.id };
     return h(
       "article",
       { style: styles.stack },
       h("h2", { style: { margin: 0, overflowWrap: "anywhere" } }, entry.title),
-      h("p", { style: styles.muted }, about.filter(Boolean).join(" · ")),
+      h("p", { style: styles.muted }, ...about.filter(Boolean).flatMap((one, index) => (index ? [" · ", one] : [one]))),
       !isFiled && item.pictures.length ? h(PostedPictures, { item, compact }) : null,
       isFiled && item.note ? h("p", { style: { margin: 0, whiteSpace: "pre-wrap" } }, item.note) : null,
       isFiled
@@ -2031,7 +2252,7 @@ export function apply(ctx) {
         ? h("div", { style: styles.row }, h(Button, { variant: "ghost", onClick: reopen }, "Reopen"), item.thread ? h("span", { style: styles.faint }, "Reopening doesn't tell the agent; say so in its thread.") : null)
         : null,
       !isFiled && item.answer && item.answer.by === (posted.live && posted.live.viewer) && !item.closed
-        ? h("p", { style: styles.faint }, "To take your answer back, delete your reply in the thread. If the agent has acted already, tell it there.")
+        ? h("p", { style: styles.faint }, `To take your answer back, delete your reply in the thread. If ${asker(entry)} has acted already, tell ${byPerson(entry) ? "them" : "it"} there.`)
         : null,
       reopenError ? h("p", { role: "alert", style: styles.danger }, reopenError) : null,
     );

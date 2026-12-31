@@ -150,13 +150,21 @@ test("a review post is read into its parts, and other text isn't one", () => {
   assert.equal(parsePost("Reviewed by Ann, 29 Dec: yes."), null);
 });
 
-test("only our account's top-level posts are reviews", () => {
+test("a top-level post in the review shape is a review: ours, or anybody's that mentions somebody", () => {
   assert.ok(isPost(post, relay));
-  assert.ok(!isPost({ ...post, pubkey: ann }, relay));
-  assert.ok(!isPost(reply(2, bot, ask), relay));
+  assert.ok(isPost({ ...post, pubkey: ann }, relay));
+  for (const pubkey of [bot, ann]) assert.ok(!isPost(reply(2, pubkey, ask), relay), "a thread reply");
+  const alone = [["h", "room"]];
+  assert.ok(isPost({ ...post, tags: alone }, relay));
+  assert.ok(!isPost({ ...post, pubkey: ann, tags: alone }, relay), "a person's has to mention somebody");
+  assert.ok(!isPost({ ...post, pubkey: ann, content: `> ${ask}` }, relay), "nor is a quote of a review one");
+  for (const tag of [["e", "AB".repeat(32), "", "reply"], ["e", "bad", "", "root"], ["buzz:workflow", "true"]])
+    assert.ok(!isPost({ ...post, pubkey: ann, tags: [...post.tags, tag] }, relay), `nor is one with ${tag}`);
+  assert.ok(!isPost({ ...post, pubkey: relay }, relay), "the relay's own message is nobody's");
+  assert.ok(!isPost({ ...post, pubkey: ann }, ""), "without the relay's key a person can't be told from the relay");
   const flow = [...post.tags, ["buzz:workflow", "true"], ["buzz:workflow-owner", bot], ["p", bot, "", "owner"]];
   assert.ok(isPost({ ...post, pubkey: relay, tags: flow }, relay));
-  assert.ok(!isPost({ ...post, pubkey: ann, tags: flow }, relay), "a person can't claim the workflow's owner");
+  assert.ok(!isPost({ ...post, pubkey: ann, tags: flow }, relay), "a person can't claim the workflow's owner, nor pass as themselves");
   assert.deepEqual(read([], { ...post, pubkey: relay, tags: flow }).people, [me, ann], "the owner tag is no mention");
 });
 
@@ -194,6 +202,36 @@ test("edits and deletions count from the author only", () => {
   assert.ok(read([change(5, 5, ann, post.id)]));
   const yes = reply(3, ann, "Yes");
   assert.equal(read([yes, change(6, 5, ann, yes.id)]).status, "open");
+});
+
+test("a person's review is theirs alone to change or close, and ours is ours", () => {
+  const theirs = { ...post, pubkey: ann, tags: [["h", "room"], ["p", me]] };
+  const change = (n, kind, pubkey, content = "") => ({ id: id(n), kind, pubkey, created_at: 200 + n, content, tags: [["h", "room"], ["e", post.id]] });
+  assert.equal(read([], theirs).by, ann);
+  assert.equal(read([reply(3, ann, "Yes.")], theirs).status, "open", "asking is not being asked");
+  assert.equal(read([reply(3, me, "Yes.")], theirs).status, "approved");
+  for (const [root, own, other] of [[theirs, ann, bot], [post, bot, ann]]) {
+    const edited = (by) => read([change(5, 40003, by, ask.replace("calculator", "shop"))], root).question;
+    assert.match(edited(own), /shop/);
+    assert.match(edited(other), /calculator/);
+    assert.equal(read([change(5, 5, own)], root), null);
+    assert.ok(read([change(5, 5, other)], root));
+    assert.equal(read([reply(4, own, "No longer needed: fixed.")], root).status, "withdrawn");
+    assert.equal(read([reply(4, other, "No longer needed: fixed.")], root).status, "open");
+  }
+  const byOwner = readPosted(theirs, (target) => (target === post.id ? [change(5, 40003, me, ask.replace("calculator", "shop"))] : []), relay, () => me);
+  assert.match(byOwner.question, /shop/, "an agent's verified owner may edit it");
+  const late = read([reply(3, me, "Yes."), change(5, 40003, ann, ask.replace("calculator", "shop"))], theirs);
+  assert.deepEqual([late.status, late.editedAfter, /calculator/.test(late.question)], ["approved", true, true], "what was answered stays");
+});
+
+test("a badly formed picture is read at once", () => {
+  for (const tail of ["![shot](data:image/png;base64," + "A".repeat(60000), "![" + "](b".repeat(20000)]) {
+    const start = performance.now();
+    assert.ok(parsePost(`Review for Me: ok? ${tail}`));
+    assert.deepEqual(reviewsFormat.picturesOf(tail, []), []);
+    assert.ok(performance.now() - start < 1000);
+  }
 });
 
 test("a post's pictures are listed with their words, and stay out of its text", () => {
