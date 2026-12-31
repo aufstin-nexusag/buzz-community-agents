@@ -17,10 +17,67 @@ const HEX = /^[0-9a-f]{64}$/;
 /** The accounts our automations post from. The same list as Team reviews' POSTERS: change both together. */
 const DESKS = new Set(["eea93d5cbc9ec6be2a40d178f71c56823400d88d24db789fe562afed29af4af1"]);
 const CHANGES = "No, please change this first:";
-// What a review is comes from Team reviews, copied whole so the two pages never disagree: its REVIEW_TEXT, its
-// IMAGE_MARKUP and the head of its parsePost (reviewOf, below). Change them there first, then here.
+// What a review is comes from Team reviews, copied whole so the two pages never disagree: its REVIEW_TEXT, what it
+// takes for an image and the head of its parsePost (reviewOf, below). Change them there first, then here.
 const REVIEW_TEXT = /^[\s*_#>]*(practice )?review for\b/i;
-const IMAGE_MARKUP = /!\[((?:[^\]\n!]|!(?!\[)|\n(?!\s*(?:\n|[-•*]\s|reply yes or no\b))|\](?!\(\s*<?[a-z][a-z0-9+.-]*:))*)\]\(\s*<?([^\s<>)]+)>?[^)\n]*\)/gi;
+// Tried at one place only, so none of them can look at the same text twice.
+const IMAGE_WORDS_END = /\n\s*(?:\n|[-•*]\s|reply yes or no\b)/iy;
+const IMAGE_ADDRESS = /\s*<?/y;
+const IMAGE_SCHEME = /[a-z][a-z0-9+.-]*:/iy;
+const matchAt = (pattern, text, index) => {
+  pattern.lastIndex = index;
+  return pattern.exec(text);
+};
+/** The images in a text, `![words](address)`, as { from, to, alt, url }. The words may hold brackets and line breaks, but not a
+ * blank line, the next row, another image or the start of a link; where several "](" could end them, the last one does. One
+ * pass over the text, however badly it is formed: anybody can post it, and a single pattern takes seconds on a cut-off one. */
+function imagesIn(text) {
+  const found = [];
+  let from = -1; // Where the image being read starts, or -1.
+  let end = null; // Its best end so far.
+  let done = 0; // Where the last image ended.
+  let bracket = -1, line = -1; // The first ")" and the first line break after the address being looked at.
+  const next = (mark, known, index) => {
+    if (known >= index) return known;
+    const at = text.indexOf(mark, index);
+    return at < 0 ? Infinity : at;
+  };
+  const close = () => {
+    if (from >= 0 && end) {
+      found.push({ from, to: end.to, alt: text.slice(from + 2, end.at), url: matchAt(/[^\s<>)]+/y, text, end.address)[0] });
+      done = end.to;
+    }
+    from = -1;
+    end = null;
+  };
+  for (const { 0: mark, index } of text.matchAll(/!\[|\]\(|\n/g)) {
+    if (mark === "![") {
+      close();
+      if (index >= done) from = index;
+    } else if (from < 0) continue;
+    else if (mark === "\n") {
+      if (matchAt(IMAGE_WORDS_END, text, index)) close();
+    } else {
+      matchAt(IMAGE_ADDRESS, text, index + 2);
+      const address = IMAGE_ADDRESS.lastIndex;
+      bracket = next(")", bracket, address);
+      line = next("\n", line, address);
+      if (bracket < line && /[^\s<>)]/.test(text[address])) end = { at: index, address, to: bracket + 1 };
+      if (matchAt(IMAGE_SCHEME, text, address)) close();
+    }
+  }
+  close();
+  return found;
+}
+function withoutImages(text) {
+  if (!text.includes("![")) return text;
+  let kept = "", at = 0;
+  for (const { from, to } of imagesIn(text)) {
+    kept += text.slice(at, from);
+    at = to;
+  }
+  return kept + text.slice(at);
+}
 // For showing a line as plain words: a picture is dropped and a link keeps its label, whatever the address is
 // (https, buzz, mailto), with or without a title, with one level of brackets inside the address.
 const ADDRESS = "\\(\\s*<?(?:[^()\\s<>]|\\([^()\\s<>]*\\))+>?(?:\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\s*\\)";
@@ -29,18 +86,43 @@ const ADDRESS = "\\(\\s*<?(?:[^()\\s<>]|\\([^()\\s<>]*\\))+>?(?:\\s+(?:\"[^\"\\n
 const LABEL = "(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*";
 const PICTURE = new RegExp(`!\\[${LABEL}\\]${ADDRESS}`, "g");
 const LINK = new RegExp(`\\[(${LABEL})\\]${ADDRESS}`, "g");
-const ADDRESSES = /\b(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)[^\s<>]+/gi;
-// A question mark that ends a sentence: at the end of a word, with any closing bracket, quote or emphasis after it.
-const ASKS = /\?[)\]}>"'”’»_~!?.,;:]*(?=\s|$)/;
+// What may end a word after its address, and after the question mark that ends a sentence: any closing bracket, quote
+// or emphasis.
+const ADDRESS_ENDS = ".,;:!?)]}\"'”’»";
+const ASK_ENDS = ")]}>\"'”’»_~!?.,;:";
+/** Where the marks that end a word start. Read from its end, so a long row of them is read once. */
+function endOf(word, marks) {
+  let at = word.length;
+  while (at > 0 && marks.includes(word[at - 1])) at -= 1;
+  return at;
+}
+/** Where the address in a word starts ("(see:https://x/a)" has one at its "h"), or -1: at "mailto:", or at the first
+ * letter of what stands before a "://". */
+function addressIn(word) {
+  const mail = word.search(/\bmailto:./i);
+  for (let mark = word.indexOf("://"); mark >= 0 && mark + 3 < word.length; mark = word.indexOf("://", mark + 3)) {
+    let from = -1;
+    for (let at = mark - 1; at >= 0 && /[a-z0-9+.-]/i.test(word[at]); at -= 1) {
+      if (/[a-z]/i.test(word[at]) && !/\w/.test(word[at - 1] || "")) from = at;
+    }
+    if (from >= 0) return mail >= 0 && mail < from ? mail : from;
+  }
+  return mail;
+}
 /** A line with its addresses taken out. The sentence's own marks after an address stay: in "(see https://x/a)?" the
  * ")?" does, and so does the "?" of "seen https://x/a?". Only a "?" straight after a slash ("https://x/?", also in
  * "(https://x/?).") is the address's own, an empty query, and goes with it. */
 const withoutAddresses = (line) =>
-  line.replace(ADDRESSES, (found) => {
-    const marks = (/[.,;:!?)\]}"'”’»]+$/.exec(found) || [""])[0];
-    const own = marks.startsWith("?") && found.slice(0, found.length - marks.length).endsWith("/");
-    return ` ${own ? marks.slice(1) : marks}`;
+  line.replace(/[^\s<>]+/g, (word) => {
+    const from = addressIn(word);
+    if (from < 0) return word;
+    const found = word.slice(from);
+    const end = endOf(found, ADDRESS_ENDS);
+    const own = found[end] === "?" && found[end - 1] === "/";
+    return `${word.slice(0, from)} ${found.slice(own ? end + 1 : end)}`;
   });
+/** Whether a "?" ends a sentence in a line: at the end of a word, outside an address. */
+const asks = (line) => line.includes("?") && withoutAddresses(line).split(/\s+/).some((word) => word.slice(endOf(word, ASK_ENDS)).includes("?"));
 
 const tagsOf = (event, name) => (Array.isArray(event.tags) ? event.tags : []).filter((tag) => Array.isArray(tag) && tag[0] === name);
 /** The root of the thread a message is in, or undefined for a top-level message. */
@@ -60,7 +142,7 @@ const namedIn = (event) => [
 ];
 
 let segmenter; // made on first use: whole characters as a person sees them (a family emoji, a flag, an accented letter)
-function charactersOf(text) {
+function charactersOf(text, most) {
   if (segmenter === undefined) {
     try {
       segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -68,23 +150,37 @@ function charactersOf(text) {
       segmenter = null;
     }
   }
-  return segmenter ? [...segmenter.segment(text)].map((part) => part.segment) : [...text];
+  const found = [];
+  for (const part of segmenter ? segmenter.segment(text) : text) {
+    if (found.length === most) break;
+    found.push(segmenter ? part.segment : part);
+  }
+  return found;
 }
 /** `text` in at most `max` characters, ending in "…" when cut. Never splits a character. */
 function cut(text, max) {
   if (text.length <= max) return text;
-  const chars = charactersOf(text);
+  const chars = charactersOf(text, max + 1); // One more than is kept says whether to cut: a long text isn't read to its end.
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text;
 }
+// What a name and a profile's text are cut to where they are read, in UTF-16 units. More than Buzz lets anybody type (100 for
+// a person or an agent, 120 characters for a room, 500 for the text), but other programs set names too, of any length.
+const NAME_MAX = 250;
+const ABOUT_MAX = 5000;
+/** `text` in at most `max` units. Unlike `cut`, which counts characters as a person sees them: one of those can hold any
+ * number of accents, and comparing two such names takes time with the square of their length. */
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : text);
 /** A message's lines as plain words: no pictures, no emphasis marks, links by their label. A picture is taken out
  * by this file's own reading first (brackets in its address), then by Team reviews' (its words on two lines). */
 function linesOf(text) {
-  return String(text ?? "")
-    .replace(/\r/g, "")
-    .replace(PICTURE, "")
-    .replace(IMAGE_MARKUP, "")
+  return withoutImages(
+    String(text ?? "")
+      .replace(/\r/g, "")
+      .replace(PICTURE, ""),
+  )
     .replace(LINK, "$1")
     .replace(/[*`]+/g, "")
+    .replace(/\n\s+/g, "\n") // Blank lines go at once, not one by one.
     .split("\n")
     .map((line) => line.replace(/^[\s_#>]+/, "").replace(/\s+/g, " ").trim())
     .filter(Boolean);
@@ -93,10 +189,9 @@ const firstLine = (text, max = 170) => cut(linesOf(text)[0] || "", max);
 
 /** A review's parts exactly as Team reviews' parsePost finds them, or null when it would not take the text for one. */
 function reviewOf(text) {
-  const lines = String(text ?? "")
-    .replace(/\r/g, "")
-    .replace(IMAGE_MARKUP, "")
+  const lines = withoutImages(String(text ?? "").replace(/\r/g, ""))
     .replace(/\*+/g, "")
+    .replace(/\n\s+/g, "\n")
     .split("\n")
     .map((line) => line.replace(/^[\s_#>]+/, "").trim())
     .filter(Boolean);
@@ -121,7 +216,7 @@ function askOf(text, first = text) {
     const question = (plain(review.question) || review.question).replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
     return { kind: review.practice ? "practice" : "review", who: plain(review.who), text: cut(question, 220), more: cut(more, 260) };
   }
-  const line = linesOf(text).find((one) => ASKS.test(withoutAddresses(one)));
+  const line = linesOf(text).find(asks);
   return line ? { kind: "question", text: cut(line, 220), more: "" } : null;
 }
 /** Whether a reply is plainly an answer to a review, as Team reviews reads it. "yes but later" is not. */
@@ -682,7 +777,7 @@ export function apply(ctx) {
     const seen = new Set();
     const consider = (c, fromList) => {
       if (!c || !c.id || seen.has(c.id)) return;
-      const name = typeof c.name === "string" ? c.name.trim().replace(/^#/, "") : "";
+      const name = typeof c.name === "string" ? clip(c.name.trim().replace(/^#/, ""), NAME_MAX) : "";
       const never = !name || NEVER_ASK_IN.test(name) || c.archived || c.cached || c.huddle || !isRoomKind(c.channelType || c.type);
       // What Buzz's own list says about a room stands, even where its members aren't loaded: the relay's copy of a
       // huddle or an archived room is not offered either.
@@ -708,7 +803,7 @@ export function apply(ctx) {
     const nameOf = (key) => {
       const profile = profiles && profiles.get ? profiles.get(key) : null;
       const fromRelay = session ? ((loads.get(session) || {}).agents || new Map()).get(key) : null;
-      return (profile && !profile.nameIsFallback && profile.name) || (fromRelay && fromRelay.name) || `${String(key).slice(0, 8)}...`;
+      return clip((profile && !profile.nameIsFallback && profile.name) || (fromRelay && fromRelay.name) || `${String(key).slice(0, 8)}...`, NAME_MAX);
     };
     const base = { origin: snap.origin || null, viewer, agents: [], rooms: [], nameOf, roomName: () => "", place: () => "a room" };
     if (!base.origin || !profiles) return { ...base, status: "waiting" };
@@ -719,7 +814,7 @@ export function apply(ctx) {
     const direct = new Set();
     for (const c of [...fromRelay, ...channels]) {
       if (!c || !c.id) continue;
-      if (typeof c.name === "string" && c.name.trim()) names.set(c.id, c.name.trim().replace(/^#/, ""));
+      if (typeof c.name === "string" && c.name.trim()) names.set(c.id, clip(c.name.trim().replace(/^#/, ""), NAME_MAX));
       if (!isRoomKind(c.channelType || c.type)) direct.add(c.id);
     }
     const agents = [];
@@ -735,9 +830,9 @@ export function apply(ctx) {
       }
       agents.push({
         pubkey,
-        name: (!profile.nameIsFallback && profile.name) || `${pubkey.slice(0, 8)}...`,
+        name: clip((!profile.nameIsFallback && profile.name) || `${pubkey.slice(0, 8)}...`, NAME_MAX),
         picture: typeof profile.picture === "string" ? profile.picture : "",
-        about: typeof profile.about === "string" ? profile.about.trim() : "",
+        about: typeof profile.about === "string" ? clip(profile.about.trim(), ABOUT_MAX) : "",
         presence: ["online", "away", "offline"].includes(presence) ? presence : undefined,
         askIn: askChannels(channels, fromRelay, pubkey, viewer),
       });
