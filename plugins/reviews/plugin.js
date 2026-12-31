@@ -1934,7 +1934,7 @@ export function apply(ctx) {
     }, [asked, !!askedLane]);
 
     const scope = all.filter((entry) => everyone || entry.mine);
-    const rooms = [...new Map(scope.map((entry) => [entry.roomId, entry.room]))].sort((a, b) => a[1].localeCompare(b[1]));
+    const rooms = [...new Map(scope.map((entry) => [entry.roomId, entry.room]))].sort((a, b) => a[1].slice(0, 250).localeCompare(b[1].slice(0, 250)));
     const words = search.trim().toLowerCase();
     const inView = scope.filter((entry) => (!room || entry.roomId === room) && (!words || `${entry.title} ${entry.room} ${entry.item.note || entry.item.text || ""}`.toLowerCase().includes(words)));
     const count = (lane) => inView.filter((entry) => laneOf(entry) === lane).length;
